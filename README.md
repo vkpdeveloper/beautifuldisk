@@ -46,4 +46,6 @@ cargo run --release -- --demo  # sample data, deletes nothing
 ./bundle-linux.sh              # on Linux: the release tarball in target/release
 ```
 
+The website is a Next.js app in [`web/`](web): `bun install`, then `bun run dev`.
+
 The launch video is made with [Remotion](https://www.remotion.dev) in [`launch-video/`](launch-video), from a recording of the app in `--autoplay` mode.

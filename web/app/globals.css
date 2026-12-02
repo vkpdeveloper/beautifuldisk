@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+/* The app's own colors, from src/card.rs. */
+@theme inline {
+  --color-page: #0a0a0b;
+  --color-bg: #161618;
+  --color-panel: #1c1c1f;
+  --color-fg: #ededef;
+  --color-muted: #8b8b90;
+  --color-line: #26262a;
+  --color-ok: #4ccb76;
+  --font-sans: var(--font-figtree), system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+html {
+  background: var(--color-page);
+  color: var(--color-fg);
+  color-scheme: dark;
+}
+
+/* Faint dot grid behind the page, like the app's empty track. */
+body {
+  background-image: conic-gradient(at 2px 2px, transparent 75%, rgb(255 255 255 / 0.045) 0);
+  background-size: 14px 14px;
+}
+
+::selection {
+  background: rgb(74 140 255 / 0.35);
+}
+
+/* Text drawn as square dots on a grid, like the app's pixel text. */
+.dot-text {
+  background: conic-gradient(at 3px 3px, transparent 75%, var(--color-fg) 0) 0 0 / 4px 4px;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* A tile filled with dots in its own tone, denser toward the bottom. */
+.tile {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
+  background: color-mix(in srgb, var(--tone) 7%, var(--color-bg));
+  transition: border-color 0.2s;
+}
+.tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(at 3px 3px, transparent 75%, var(--tone) 0) 1px 1px / 5px 5px;
+  mask-image: linear-gradient(to top, #000, transparent 75%);
+  opacity: 0.22;
+  transition: opacity 0.25s;
+}
+.tile:hover {
+  border-color: color-mix(in srgb, var(--tone) 75%, transparent);
+}
+.tile:hover::before {
+  opacity: 0.6;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+  backdrop-filter: blur(6px);
+}
+dialog[open] {
+  animation: rise 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+dialog[open] .step {
+  animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i) * 90ms + 120ms);
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog[open],
+  dialog[open] .step {
+    animation: none;
+  }
+}

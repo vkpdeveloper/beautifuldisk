@@ -1,0 +1,38 @@
+import { INSTALL } from "./site";
+
+// Shown on the page and sent to search engines as FAQ data, so both always
+// say the same thing.
+export const FAQ = [
+  {
+    q: "What is Beautiful Disk?",
+    a: "Beautiful Disk is a free, open source app for macOS and Linux that shows what fills your disk and clears the clutter your developer tools leave behind. It scans the disk in seconds, draws it as one bar, and lays out everything that is safe to clear by size.",
+  },
+  {
+    q: "Is Beautiful Disk free?",
+    a: "Yes. It is free, with no account, no trial and no paid tier. The source code is public on GitHub.",
+  },
+  {
+    q: "What does it clear?",
+    a: "node_modules folders, Rust build output, Xcode build data, archives and device support, iOS simulators and Android emulators, agent worktrees from T3 Code, Codex, Cursor and Conductor, Docker build cache and unused images, package caches (Gradle, Maven, Yarn, pnpm, bun, npm, Go, Cargo, uv, pip, Deno, Composer, Dart, Homebrew, CocoaPods), build caches (.next, .turbo, Bazel, ccache, sccache, JetBrains, VS Code, Python .venv folders), test browsers from Playwright, Cypress and Puppeteer, browser caches, downloaded models from Hugging Face, Ollama, LM Studio and PyTorch, old installers and the Trash.",
+  },
+  {
+    q: "Is it safe to use?",
+    a: "It only offers things that can be downloaded or built again. Running simulators and emulators are kept, worktrees with changes are kept, and Docker volumes and containers are never touched. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted.",
+  },
+  {
+    q: "How do I install Beautiful Disk on a Mac?",
+    a: `Paste this in Terminal: ${INSTALL}. It installs Beautiful Disk.app in Applications and opens it. You can also download Beautiful-Disk.dmg and drag the app to Applications. It needs a Mac with Apple silicon.`,
+  },
+  {
+    q: "How do I install Beautiful Disk on Linux?",
+    a: `Paste this in a terminal: ${INSTALL}. It installs to ~/.local/bin with an app menu entry. It needs x86_64 Linux with X11 or Wayland and Vulkan drivers.`,
+  },
+  {
+    q: "Why does macOS say it cannot open Beautiful Disk?",
+    a: "The app is not signed with Apple yet, so a copy from the DMG is stopped the first time. Click Done, then go to System Settings, Privacy & Security, scroll to Security and click Open Anyway. Installing with the Terminal command skips this.",
+  },
+  {
+    q: "Can it find duplicate files?",
+    a: "Yes. It finds files you have more than one copy of, and screenshots older than three months, in Pictures, Documents, Movies, Desktop and Downloads. Open one to see its copies side by side and pick which to keep.",
+  },
+];
