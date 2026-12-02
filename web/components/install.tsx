@@ -14,7 +14,13 @@ const detect = (): Os =>
     ? "linux"
     : "mac";
 
-function Command({ text, os, place }: { text: string; os: Os; place: "hero" | "download_dialog" }) {
+function Command({ text, os, place, quiet }: {
+  text: string;
+  os: Os;
+  place: "hero" | "download_dialog";
+  /** A plain Copy button, for when the command is not the main choice. */
+  quiet?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line bg-panel p-1.5 pl-4">
@@ -32,7 +38,7 @@ function Command({ text, os, place }: { text: string; os: Os; place: "hero" | "d
           setCopied(true);
           setTimeout(() => setCopied(false), 1600);
         }}
-        className="h-8 w-[72px] flex-none rounded-md bg-fg text-[13px] font-semibold text-bg transition-opacity hover:opacity-90"
+        className={`h-8 w-[72px] flex-none rounded-md text-[13px] font-semibold transition-opacity hover:opacity-90 ${quiet ? "bg-white/10 text-fg" : "bg-fg text-bg"}`}
       >
         {copied ? "Copied" : "Copy"}
       </button>
@@ -102,7 +108,7 @@ export function Install() {
 
   return (
     <div className="mx-auto w-full max-w-[620px]">
-      <div role="tablist" aria-label="Your computer" className="mx-auto mb-3 flex w-fit rounded-lg border border-line bg-panel p-1">
+      <div role="tablist" aria-label="Your computer" className="mx-auto mb-5 flex w-fit rounded-lg border border-line bg-panel p-1">
         {tabs.map(({ id, label, Logo }) => (
           <button
             key={id}
@@ -122,10 +128,8 @@ export function Install() {
         ))}
       </div>
 
-      <Command text={INSTALL} os={os} place="hero" />
-
       {os === "mac" ? (
-        <div className="mt-4 flex flex-col items-center gap-3">
+        <>
           <a
             href={DMG}
             data-tick
@@ -134,17 +138,22 @@ export function Install() {
               track("download_dmg", { place: "hero" });
               dialog.current?.showModal();
             }}
-            className="flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-sm font-semibold text-fg transition-colors hover:bg-white/10"
+            className="mx-auto flex h-12 w-fit items-center gap-2.5 rounded-xl bg-fg px-6 text-base font-semibold text-bg transition-opacity hover:opacity-90"
           >
-            <AppleLogo className="size-4" />
-            Download the DMG
+            <AppleLogo className="size-[18px]" />
+            Download for Mac
           </a>
-          <p className="text-[13px] text-muted">For Macs with Apple silicon. Run the command again to update.</p>
-        </div>
+          <p className="mt-3 text-[13px] text-muted">For Macs with Apple silicon.</p>
+          <p className="mb-2 mt-8 text-[13px] text-muted">Or install it from Terminal</p>
+          <Command text={INSTALL} os="mac" place="hero" quiet />
+        </>
       ) : (
-        <p className="mt-4 text-[13px] text-muted">
-          For x86_64 Linux with X11 or Wayland and Vulkan drivers. Run it again to update.
-        </p>
+        <>
+          <Command text={INSTALL} os="linux" place="hero" />
+          <p className="mt-4 text-[13px] text-muted">
+            For x86_64 Linux with X11 or Wayland and Vulkan drivers. Run it again to update.
+          </p>
+        </>
       )}
 
       <dialog

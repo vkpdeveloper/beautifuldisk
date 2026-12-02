@@ -187,16 +187,9 @@ export function Tour() {
         })}
       </ol>
 
-      <figure className="order-1 overflow-hidden rounded-xl border border-white/10 bg-bg shadow-[0_40px_120px_-20px_rgb(0_0_0/0.9),0_0_0_1px_rgb(0_0_0)] lg:order-2">
-        <div className="flex h-9 items-center gap-2 border-b border-line px-3.5">
-          <span className="size-3 rounded-full bg-[#ff5f57]" />
-          <span className="size-3 rounded-full bg-[#febc2e]" />
-          <span className="size-3 rounded-full bg-[#28c840]" />
-          <figcaption className="flex-1 pr-12 text-center text-[13px] font-medium text-muted">
-            Beautiful Disk
-          </figcaption>
-        </div>
-        <div className="relative">
+      {/* The recording is the whole window, with its own border and round
+          corners. The radius here matches it, to clip the black outside them. */}
+      <figure className="relative order-1 overflow-hidden rounded-[1.8%/1.9%] shadow-[0_40px_120px_-20px_rgb(0_0_0/0.9)] lg:order-2">
           <video
             ref={video}
             className="block aspect-[1440/1360] w-full"
@@ -225,7 +218,6 @@ export function Tour() {
               />
             </svg>
           </div>
-        </div>
       </figure>
     </div>
   );
