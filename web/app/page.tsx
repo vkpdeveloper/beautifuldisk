@@ -283,6 +283,9 @@ export default function Home() {
 
       <footer className="mx-auto flex w-full max-w-[1120px] flex-col items-center justify-between gap-3 border-t border-line px-4 py-8 text-[13px] text-muted sm:flex-row sm:px-6">
         <p>{NAME}. Free and open source.</p>
+        <a href="https://maczone.app/apps/beautiful-disk?ref=badge" target="_blank">
+          <img src="https://maczone.app/badge.svg?theme=light" alt="Featured on MacZone" width={200} height={54} />
+        </a>
         <a href={REPO} target="_blank" rel="noreferrer" className="flex items-center gap-2 hover:text-fg">
           <GitHubLogo className="size-3.5" />
           Source on GitHub
