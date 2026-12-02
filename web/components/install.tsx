@@ -3,6 +3,7 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { DMG, INSTALL, REPO } from "@/lib/site";
 import { tick, whoosh } from "@/lib/sound";
+import { track } from "@/lib/track";
 import { AppleLogo, GitHubLogo, LinuxLogo } from "./logos";
 
 type Os = "mac" | "linux";
@@ -13,7 +14,7 @@ const detect = (): Os =>
     ? "linux"
     : "mac";
 
-function Command({ text }: { text: string }) {
+function Command({ text, os, place }: { text: string; os: Os; place: "hero" | "download_dialog" }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line bg-panel p-1.5 pl-4">
@@ -27,6 +28,7 @@ function Command({ text }: { text: string }) {
         onClick={() => {
           void navigator.clipboard.writeText(text);
           tick(1);
+          track("copy_install_command", { os, place });
           setCopied(true);
           setTimeout(() => setCopied(false), 1600);
         }}
@@ -120,7 +122,7 @@ export function Install() {
         ))}
       </div>
 
-      <Command text={INSTALL} />
+      <Command text={INSTALL} os={os} place="hero" />
 
       {os === "mac" ? (
         <div className="mt-4 flex flex-col items-center gap-3">
@@ -129,6 +131,7 @@ export function Install() {
             data-tick
             onClick={() => {
               whoosh();
+              track("download_dmg", { place: "hero" });
               dialog.current?.showModal();
             }}
             className="flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-sm font-semibold text-fg transition-colors hover:bg-white/10"
@@ -195,7 +198,7 @@ export function Install() {
             <p className="mb-2 text-sm text-muted">
               Or skip all of that. This installs it from Terminal and macOS never asks:
             </p>
-            <Command text={INSTALL} />
+            <Command text={INSTALL} os="mac" place="download_dialog" />
           </div>
 
           <div
@@ -210,6 +213,7 @@ export function Install() {
               target="_blank"
               rel="noreferrer"
               data-tick
+              onClick={() => track("star_on_github", { place: "download_dialog" })}
               className="flex h-9 flex-none items-center gap-2 rounded-lg bg-fg px-3.5 text-[13px] font-semibold text-bg hover:opacity-90"
             >
               <GitHubLogo className="size-4" />
@@ -218,7 +222,11 @@ export function Install() {
           </div>
           <p className="mt-4 text-xs text-muted">
             Download did not start?{" "}
-            <a href={DMG} className="text-fg underline underline-offset-2">
+            <a
+              href={DMG}
+              onClick={() => track("download_dmg", { place: "download_dialog" })}
+              className="text-fg underline underline-offset-2"
+            >
               Get Beautiful-Disk.dmg
             </a>
           </p>
