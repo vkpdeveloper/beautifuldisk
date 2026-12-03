@@ -10,7 +10,8 @@ const description =
   "How Beautiful Disk compares with DaisyDisk, CleanMyMac, OmniDiskSweeper, GrandPerspective, DevCleaner, npkill, Mole, ncdu and BleachBit: price, platforms, open source, and what each one clears.";
 
 export const metadata: Metadata = {
-  title,
+  // Already starts with the name, so the layout's "| Beautiful Disk" is left off.
+  title: { absolute: title },
   description,
   alternates: { canonical: "/compare" },
   openGraph: { ...SHARE_IMAGES.openGraph, url: "/compare", title, description },
