@@ -42,6 +42,7 @@ ${guides}
 
 - [Website](${SITE_URL})
 - [Guides](${SITE_URL}/guides)
+- [How it compares with DaisyDisk, CleanMyMac, Mole and others](${SITE_URL}/compare)
 - [Source code on GitHub](${REPO})
 - [Releases](${REPO}/releases)
 - [Launch video](${LAUNCH_VIDEO})

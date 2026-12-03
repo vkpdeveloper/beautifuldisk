@@ -74,6 +74,13 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <nav className="flex items-center gap-1">
             <SoundToggle />
             <a
+              href="/compare"
+              data-tick
+              className="flex h-8 items-center rounded-md px-2.5 text-[13px] text-muted transition-colors hover:bg-white/5 hover:text-fg"
+            >
+              Compare
+            </a>
+            <a
               href="/guides"
               data-tick
               className="flex h-8 items-center rounded-md px-2.5 text-[13px] text-muted transition-colors hover:bg-white/5 hover:text-fg"
