@@ -4,7 +4,17 @@ export const INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh";
 export const UNBLOCK = 'xattr -dr com.apple.quarantine "/Applications/Beautiful Disk.app"';
 
+export const LAUNCH_VIDEO = "https://www.youtube.com/watch?v=Q8C3hQjBE50";
+export const AUTHOR = { "@type": "Person", name: "vkpdeveloper", url: "https://github.com/vkpdeveloper" };
+
 export const NAME = "Beautiful Disk";
+
+// A page that sets its own openGraph or twitter metadata replaces the root's,
+// share image included, so those pages pass these again.
+export const SHARE_IMAGES = {
+  openGraph: { images: { url: "/opengraph-image.png", width: 1200, height: 630 } },
+  twitter: { card: "summary_large_image", images: "/twitter-image.png" },
+} as const;
 export const TAGLINE = "See what fills your disk, then clear what your tools left behind.";
 export const DESCRIPTION =
   "Beautiful Disk is a free, open source disk cleaner for macOS and Linux. It scans your disk in seconds, shows what fills it, and clears node_modules, Xcode build data, simulators, Docker build cache, package caches and duplicate files.";

@@ -1,9 +1,10 @@
 import { Install } from "@/components/install";
+import { JsonLd } from "@/components/json-ld";
 import { AppleLogo, GitHubLogo, LinuxLogo } from "@/components/logos";
-import { SoundToggle } from "@/components/sound-toggle";
 import { Tour } from "@/components/tour";
 import { FAQ } from "@/lib/faq";
-import { DESCRIPTION, DMG, NAME, REPO, SITE_URL } from "@/lib/site";
+import { GUIDES } from "@/lib/guides";
+import { AUTHOR, DESCRIPTION, DMG, LAUNCH_VIDEO, NAME, REPO, SITE_URL, TAGLINE } from "@/lib/site";
 
 // The app's tones, as on the icon's color strip.
 const BLUE = "#4a8cff";
@@ -45,7 +46,7 @@ const CLEARS = [
   },
   {
     title: "Docker",
-    note: "Logs, build cache, old builds and unused images. Volumes are never touched.",
+    note: "Logs, build cache, old builds and unused images. Volumes only when you pick them.",
     logos: ["docker"],
     tone: BLUE,
     span: "sm:col-span-2",
@@ -117,15 +118,28 @@ const jsonLd = {
       codeRepository: REPO,
       isAccessibleForFree: true,
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-      author: { "@type": "Person", name: "vkpdeveloper", url: "https://github.com/vkpdeveloper" },
-      sameAs: [REPO],
-      featureList: CLEARS.map((item) => item.title),
+      license: "https://opensource.org/licenses/MIT",
+      author: AUTHOR,
+      sameAs: [REPO, "https://maczone.app/apps/beautiful-disk"],
+      featureList: CLEARS.map((item) => `${item.title}: ${item.note}`),
+      subjectOf: {
+        "@type": "VideoObject",
+        name: `${NAME} launch video`,
+        description: TAGLINE,
+        thumbnailUrl: "https://i.ytimg.com/vi/Q8C3hQjBE50/hqdefault.jpg",
+        uploadDate: "2026-12-02T15:33:50-08:00",
+        duration: "PT39S",
+        embedUrl: "https://www.youtube.com/embed/Q8C3hQjBE50",
+        url: LAUNCH_VIDEO,
+      },
     },
     {
       "@type": "WebSite",
       "@id": `${SITE_URL}/#site`,
       name: NAME,
       url: SITE_URL,
+      description: DESCRIPTION,
+      inLanguage: "en",
     },
     {
       "@type": "FAQPage",
@@ -141,32 +155,7 @@ const jsonLd = {
 export default function Home() {
   return (
     <>
-      <script
-        type="application/ld+json"
-        // Escaped so no text in it can close the script tag.
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
-      />
-
-      <header className="mx-auto flex h-14 w-full max-w-[1120px] items-center justify-between px-4 sm:px-6">
-        <a href="/" className="flex items-center gap-2.5 text-[15px] font-semibold">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icon.png" alt="" width={28} height={28} className="size-7" />
-          {NAME}
-        </a>
-        <nav className="flex items-center gap-1">
-          <SoundToggle />
-          <a
-            href={REPO}
-            target="_blank"
-            rel="noreferrer"
-            data-tick
-            className="flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] text-muted transition-colors hover:bg-white/5 hover:text-fg"
-          >
-            <GitHubLogo className="size-3.5" />
-            GitHub
-          </a>
-        </nav>
-      </header>
+      <JsonLd data={jsonLd} />
 
       <main className="mx-auto w-full max-w-[1120px] px-4 sm:px-6">
         <section className="pb-10 pt-10 text-center sm:pt-14">
@@ -258,6 +247,21 @@ export default function Home() {
           </div>
         </section>
 
+        <section aria-labelledby="guides" className="py-12 sm:py-20">
+          <h2 id="guides" className="text-3xl font-bold tracking-tight sm:text-5xl">
+            Guides
+          </h2>
+          <ul className="mt-8 grid gap-x-8 sm:grid-cols-2">
+            {GUIDES.map((guide) => (
+              <li key={guide.slug} className="border-b border-line first:border-t sm:nth-2:border-t">
+                <a href={`/guides/${guide.slug}`} data-tick className="block py-4 text-[17px] font-semibold transition-colors hover:text-muted">
+                  {guide.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+
         <section aria-labelledby="faq" className="mx-auto max-w-[760px] py-12 sm:py-20">
           <h2 id="faq" className="text-3xl font-bold tracking-tight sm:text-5xl">
             Questions
@@ -280,17 +284,6 @@ export default function Home() {
           </div>
         </section>
       </main>
-
-      <footer className="mx-auto flex w-full max-w-[1120px] flex-col items-center justify-between gap-3 border-t border-line px-4 py-8 text-[13px] text-muted sm:flex-row sm:px-6">
-        <p>{NAME}. Free and open source.</p>
-        <a href="https://maczone.app/apps/beautiful-disk?ref=badge" target="_blank">
-          <img src="https://maczone.app/badge.svg?theme=light" alt="Featured on MacZone" width={200} height={54} />
-        </a>
-        <a href={REPO} target="_blank" rel="noreferrer" className="flex items-center gap-2 hover:text-fg">
-          <GitHubLogo className="size-3.5" />
-          Source on GitHub
-        </a>
-      </footer>
     </>
   );
 }

@@ -50,7 +50,7 @@ export function SoundToggle() {
         <path d="M2 6v4h2.5L8 13V3L4.5 6H2Z" />
         {on ? <path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.3 6.3 0 0 1 0 9" /> : <path d="m11 6 3.5 4M14.5 6 11 10" />}
       </svg>
-      Sound {on ? "on" : "off"}
+      <span className="sr-only sm:not-sr-only">Sound {on ? "on" : "off"}</span>
     </button>
   );
 }

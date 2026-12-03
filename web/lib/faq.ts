@@ -17,7 +17,7 @@ export const FAQ = [
   },
   {
     q: "Is it safe to use?",
-    a: "It only offers things that can be downloaded or built again. Running simulators and emulators are kept, worktrees with changes are kept, and Docker volumes and containers are never touched. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted.",
+    a: "It only offers things that can be downloaded or built again. Running simulators and emulators are kept, worktrees with changes are kept, and Docker volumes and stopped containers are only cleared when you pick them. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted.",
   },
   {
     q: "How do I install Beautiful Disk on a Mac?",
