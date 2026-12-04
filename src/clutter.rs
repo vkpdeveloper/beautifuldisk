@@ -17,6 +17,8 @@ use rayon::prelude::*;
 mod apps;
 mod dev;
 mod leftovers;
+mod personal;
+mod sites;
 
 use crate::access;
 use crate::disk::{self, Category, Progress};
@@ -105,6 +107,9 @@ struct Step {
 enum Act {
     /// Deletes them like any other path.
     Delete,
+    /// Moves them to the Trash, so they can be put back. Nothing is freed
+    /// until the Trash is emptied.
+    Trash,
     /// Runs this program with its arguments, which clears them itself. What
     /// the paths shrink by is what was freed.
     Run(Vec<OsString>),
@@ -933,10 +938,15 @@ struct OpenApp {
 
 /// The app that must be closed for the item named `item` to clear.
 fn open_app(item: &str) -> Option<&'static OpenApp> {
-    [OPEN_APPS, dev::OPEN_APPS]
-        .into_iter()
-        .flatten()
-        .find(|a| a.items.contains(&item))
+    [
+        OPEN_APPS,
+        dev::OPEN_APPS,
+        personal::OPEN_APPS,
+        sites::OPEN_APPS,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|a| a.items.contains(&item))
 }
 
 const OPEN_APPS: &[OpenApp] = &[
@@ -1655,6 +1665,8 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     found.extend(docker());
     found.extend(apps::find(home, &roots));
     found.extend(dev::find(home, &roots));
+    found.extend(personal::find(home, &roots));
+    found.extend(sites::find(home, &roots));
     found.extend(leftovers::find(home, &roots));
     found.extend(system_caches());
 
@@ -2070,11 +2082,18 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                 let (item, progress) = (&items[i], &*progress);
                 scope.spawn(move || {
                     progress.set_cleaning(i, true);
-                    let freed = |bytes: u64| {
+                    let take = |bytes: u64| {
                         let _ = item
                             .left
                             .fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(bytes)));
+                    };
+                    let freed = |bytes: u64| {
+                        take(bytes);
                         progress.remove(item.category, bytes);
+                    };
+                    let trashed = |bytes: u64| {
+                        take(bytes);
+                        progress.trash(item.category, bytes);
                     };
                     let before = item.left();
                     let open = item.app.filter(|_| !demo).filter(|a| a.open());
@@ -2089,6 +2108,7 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                             guard: &guard,
                             progress,
                             freed: &freed,
+                            trashed: &trashed,
                             kept: &kept,
                             left_out: &chosen.left_out,
                         };
@@ -2200,6 +2220,8 @@ struct Clear<'a> {
     guard: &'a Guard,
     progress: &'a Progress,
     freed: &'a (dyn Fn(u64) + Sync),
+    /// Called with what moved to the Trash.
+    trashed: &'a (dyn Fn(u64) + Sync),
     /// Why parts were left, for the note after clearing.
     kept: &'a Mutex<Vec<String>>,
     /// Unticked in the confirmation.
@@ -2220,6 +2242,55 @@ impl Clear<'_> {
             remove_all(path, dev, self);
         }
     }
+
+    /// Moves `path` to the Trash if it wasn't unticked. Apps right in
+    /// /Applications are outside the guard's roots: Finder moves those,
+    /// asking for your password when the app belongs to the system.
+    fn trash(&self, path: &Path) {
+        if !self.wanted(path) {
+            return;
+        }
+        self.progress.show(path);
+        let bytes = dir_size(path);
+        let moved = if self.guard.check(path).is_some() {
+            !crate::files::trash(vec![path.to_path_buf()]).is_empty()
+        } else if cfg!(target_os = "macos") && in_applications(path) {
+            finder_trash(path)
+        } else {
+            false
+        };
+        if moved {
+            (self.trashed)(bytes);
+        }
+    }
+}
+
+/// An app bundle right in /Applications, not reached through a link.
+fn in_applications(path: &Path) -> bool {
+    path.parent() == Some(Path::new("/Applications"))
+        && path.extension().is_some_and(|e| e == "app")
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Has Finder move `path` to the Trash, as dragging it there would.
+fn finder_trash(path: &Path) -> bool {
+    let script = [
+        "on run argv",
+        "set target to POSIX file (item 1 of argv) as alias",
+        // Long enough for you to type the password.
+        "with timeout of 600 seconds",
+        "tell application \"Finder\" to delete target",
+        "end timeout",
+        "end run",
+    ];
+    let mut osascript = Command::new("/usr/bin/osascript");
+    for line in script {
+        osascript.args(["-e", line]);
+    }
+    osascript
+        .arg(path)
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Whether an emulator has `avd` open. A running emulator writes its pid
@@ -2403,6 +2474,7 @@ fn run(how: &How, clear: &Clear) {
                 }
                 match &step.act {
                     Act::Delete => step.paths.par_iter().for_each(|p| clear.remove(p)),
+                    Act::Trash => step.paths.iter().for_each(|p| clear.trash(p)),
                     Act::Run(line) => {
                         let Some((program, args)) = line.split_first() else {
                             continue;
@@ -2919,6 +2991,7 @@ mod tests {
             guard: &guard,
             progress: &progress,
             freed: &|_| {},
+            trashed: &|_| {},
             kept: &Mutex::default(),
             left_out: &[],
         };
@@ -3067,6 +3140,7 @@ mod tests {
             guard: &guard,
             progress: &progress,
             freed: &|_| {},
+            trashed: &|_| {},
             kept: &Mutex::default(),
             left_out: &[],
         };
@@ -3105,6 +3179,7 @@ mod tests {
             guard: &guard,
             progress: &progress,
             freed: &|_| {},
+            trashed: &|_| {},
             kept: &Mutex::default(),
             left_out: &[b.clone(), c.clone()],
         };

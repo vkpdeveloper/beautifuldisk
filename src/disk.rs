@@ -171,10 +171,20 @@ impl Progress {
         self.bytes[Category::System as usize].store(bytes, Relaxed);
     }
 
-    pub(crate) fn remove(&self, category: Category, bytes: u64) {
+    fn take(&self, category: Category, bytes: u64) {
         let _ = self.bytes[category as usize]
             .fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(bytes)));
+    }
+
+    pub(crate) fn remove(&self, category: Category, bytes: u64) {
+        self.take(category, bytes);
         self.freed.fetch_add(bytes, Relaxed);
+    }
+
+    /// Moves `bytes` of `category` to the Trash, which frees nothing yet.
+    pub(crate) fn trash(&self, category: Category, bytes: u64) {
+        self.take(category, bytes);
+        self.add(Category::Trash, bytes);
     }
 
     /// Updates the path shown in the UI without ever blocking a worker.
