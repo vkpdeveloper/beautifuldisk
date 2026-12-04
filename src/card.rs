@@ -427,7 +427,10 @@ impl Card {
                     .timer(Duration::from_millis(50))
                     .await;
                 let waiting = this.update(cx, |this, cx| {
-                    let waiting = this.phase != Phase::Idle
+                    // Stops once the worker is done: the frame this asks for
+                    // takes it from there. A hidden window draws none until
+                    // shown, so waiting on the phase would spin all along.
+                    let waiting = (this.phase != Phase::Idle && !this.progress.is_done())
                         || (this.items.is_none() && this.progress.items().is_none());
                     if !this.animating {
                         cx.notify();
