@@ -144,15 +144,88 @@ pub fn flush() {
     }
 }
 
-/// Sends `message` as feedback right away, even with usage data off.
-/// Blocks, so call it off the UI thread. False if it didn't go.
-pub fn send_feedback(message: &str) -> bool {
+/// The feedback survey in PostHog, an API survey with three questions in
+/// this order: the rating, what to improve, and a problem. Answers are sent
+/// by position (`$survey_response`, `$survey_response_1`,
+/// `$survey_response_2`), which PostHog reads when an answer isn't keyed by
+/// question id, so no question ids are kept here.
+const SURVEY: &str = "01a24100-9b91-0000-118f-6b327356d71e";
+
+/// The rating question's scale, as set on the survey. PostHog's number
+/// scales are `0..=10`, `1..=5` and `1..=7`.
+pub const RATINGS: std::ops::RangeInclusive<u8> = 0..=10;
+
+/// One response to the survey. Empty answers are left out.
+#[derive(Default)]
+pub struct Response {
+    pub rating: Option<u8>,
+    pub improve: String,
+    pub problem: String,
+}
+
+impl Response {
+    pub fn is_empty(&self) -> bool {
+        self.rating.is_none() && self.improve.is_empty() && self.problem.is_empty()
+    }
+}
+
+/// A survey form showing, for the survey's response rate. Usage data, so
+/// it follows the setting.
+pub fn survey_shown() {
+    let mut props = Props::new();
+    props.insert("$survey_id".into(), SURVEY.into());
+    capture("survey shown", props);
+}
+
+/// A survey form going away unanswered.
+pub fn survey_dismissed() {
+    let mut props = Props::new();
+    props.insert("$survey_id".into(), SURVEY.into());
+    capture("survey dismissed", props);
+}
+
+/// Sends a survey response right away, even with usage data off. Blocks,
+/// so call it off the UI thread. False if it didn't go.
+pub fn send_survey(response: &Response) -> bool {
     let Some(client) = CLIENT.get() else {
         return false;
     };
+    let Some(submission) = random_id() else {
+        return false;
+    };
+    let mut props = answers(response);
+    props.insert("$survey_id".into(), SURVEY.into());
+    // One per send, so PostHog counts each response once.
+    props.insert("$survey_submission_id".into(), submission.into());
+    props.insert("$survey_completed".into(), true.into());
+    post(client.key, vec![client.event("survey sent", props)])
+}
+
+/// The answers, keyed by the question's position in the survey.
+fn answers(response: &Response) -> Props {
     let mut props = Props::new();
-    props.insert("message".into(), message.into());
-    post(client.key, vec![client.event("feedback_sent", props)])
+    if let Some(rating) = response.rating {
+        // PostHog takes ratings as strings.
+        props.insert("$survey_response".into(), rating.to_string().into());
+    }
+    for (key, text) in [
+        ("$survey_response_1", &response.improve),
+        ("$survey_response_2", &response.problem),
+    ] {
+        if !text.is_empty() {
+            props.insert(key.into(), text.as_str().into());
+        }
+    }
+    props
+}
+
+/// Whether the one-time rating prompt has been shown on this computer.
+pub fn survey_asked() -> bool {
+    dir().join("survey-asked").exists()
+}
+
+pub fn mark_survey_asked() {
+    let _ = fs::create_dir_all(dir()).and_then(|_| fs::write(dir().join("survey-asked"), ""));
 }
 
 impl Client {
@@ -303,14 +376,19 @@ fn device_id() -> Option<String> {
             return Some(id.to_string());
         }
     }
+    let id = random_id()?;
+    fs::create_dir_all(dir()).ok()?;
+    fs::write(&path, format!("{id}\n")).ok()?;
+    Some(id)
+}
+
+/// A random UUID v4.
+fn random_id() -> Option<String> {
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .ok()?;
-    let id = uuid_v4(bytes);
-    fs::create_dir_all(dir()).ok()?;
-    fs::write(&path, format!("{id}\n")).ok()?;
-    Some(id)
+    Some(uuid_v4(bytes))
 }
 
 fn uuid_v4(mut b: [u8; 16]) -> String {
@@ -417,6 +495,27 @@ pub(crate) use props;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_go_by_question_position() {
+        let feedback = answers(&Response {
+            rating: Some(0),
+            improve: "Faster scans".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            Value::Object(feedback),
+            json!({"$survey_response": "0", "$survey_response_1": "Faster scans"})
+        );
+        let problem = answers(&Response {
+            problem: "It froze".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            Value::Object(problem),
+            json!({"$survey_response_2": "It froze"})
+        );
+    }
 
     #[test]
     fn scrubs_the_home_folder() {

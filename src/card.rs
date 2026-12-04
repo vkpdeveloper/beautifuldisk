@@ -34,7 +34,7 @@ pub(crate) const FG: u32 = 0xededef;
 pub(crate) const MUTED: u32 = 0x8b8b90;
 /// Caution: what wasn't cleared, Docker's log warning, data that can't come back.
 pub(crate) const WARN: u32 = 0xe8a84a;
-const LINE: u32 = 0x26262a;
+pub(crate) const LINE: u32 = 0x26262a;
 pub(crate) const OK: u32 = 0x4ccb76;
 
 /// How often the app scans on its own, so the window is fresh when opened.
@@ -245,6 +245,10 @@ pub struct Card {
     /// rescan, or a launch hidden in the menu bar. Kept apart in usage
     /// analytics so they don't count as people using the app.
     pub scan_background: bool,
+    /// The one-time rating prompt: due after the first clear that freed
+    /// space, then shown once that clear has settled on screen.
+    prompt_due: bool,
+    prompt: Option<Entity<crate::feedback::Feedback>>,
     /// Holds keyboard focus so Escape reaches the card.
     focus: FocusHandle,
     /// Which list fills the bottom: the caches, or the user's own files.
@@ -341,6 +345,8 @@ impl Card {
             focus: cx.focus_handle(),
             scan_started: None,
             scan_background: false,
+            prompt_due: false,
+            prompt: None,
         };
         if cfg!(not(target_os = "macos")) && !demo {
             card.check_update(cx);
@@ -423,6 +429,9 @@ impl Card {
         self.item_shown.clear();
         self.files = Default::default();
         self.freed = 0;
+        // Gone with the results it followed; unanswered, it counts as dismissed.
+        self.prompt = None;
+        self.prompt_due = false;
         if self.demo {
             disk::demo::scan(self.progress.clone());
         } else {
@@ -555,7 +564,7 @@ impl Card {
 
     /// Samples the worker, eases every animated value toward its target and
     /// says whether another frame is needed.
-    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let dt = self.frame_time();
         if let Some(onboarding) = &mut self.onboarding {
             return onboarding.tick(dt);
@@ -599,6 +608,9 @@ impl Card {
                     }
                     self.kept = self.progress.kept();
                     self.phase = Phase::Idle;
+                    if self.freed > 0 && !self.demo && crate::feedback::prompt_due() {
+                        self.prompt_due = true;
+                    }
                 }
                 Phase::Idle => {}
             }
@@ -851,6 +863,14 @@ impl Card {
             moving = true;
         } else {
             self.zoom = zoom_to;
+        }
+
+        // Once the clear has settled. Frames come only while the window
+        // shows, so a hidden one waits. The files search below can take
+        // minutes and isn't waited for.
+        if self.prompt_due && !working && !moving && self.particles.is_empty() {
+            self.prompt_due = false;
+            self.prompt = Some(crate::feedback::prompt(window, cx));
         }
 
         if self.files_tick(dt) {
@@ -1737,6 +1757,7 @@ impl Card {
             .flex_1()
             .min_h_0()
             .gap_3()
+            .children(self.prompt.clone())
             .children(self.dev_row(&items, cx))
             .child(body)
             .into_any_element()
@@ -1746,7 +1767,7 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::set_scale(window.scale_factor());
-        self.animating = self.tick(cx);
+        self.animating = self.tick(window, cx);
         if self.animating {
             window.request_animation_frame();
         }

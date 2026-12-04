@@ -57,6 +57,7 @@ actions!(
         CheckForUpdates,
         ShowSettings,
         SendFeedback,
+        ReportProblem,
         Dismiss,
         ZoomIn,
         ZoomOut,
@@ -225,7 +226,8 @@ fn main() {
                 show_settings(cx);
             })
         });
-        cx.on_action(|_: &SendFeedback, cx| feedback::open(cx));
+        cx.on_action(|_: &SendFeedback, cx| feedback::open(feedback::Kind::Feedback, cx));
+        cx.on_action(|_: &ReportProblem, cx| feedback::open(feedback::Kind::Problem, cx));
         cx.on_action(|_: &ZoomIn, cx| ui::change(ui::Change::In, cx));
         cx.on_action(|_: &ZoomOut, cx| ui::change(ui::Change::Out, cx));
         cx.on_action(|_: &ZoomReset, cx| ui::change(ui::Change::Reset, cx));
@@ -236,6 +238,7 @@ fn main() {
                 MenuItem::action("Settings…", ShowSettings),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::action("Send Feedback…", SendFeedback),
+                MenuItem::action("Report a Problem…", ReportProblem),
                 MenuItem::separator(),
                 MenuItem::action("Quit Beautiful Disk", Quit),
             ])]);
