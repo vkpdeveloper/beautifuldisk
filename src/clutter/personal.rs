@@ -470,8 +470,7 @@ mod tests {
     /// Last written and read `by` ago.
     fn age(path: &Path, by: Duration) {
         let then = SystemTime::now() - by;
-        fs::File::open(path)
-            .unwrap()
+        crate::clutter::for_dates(path)
             .set_times(fs::FileTimes::new().set_modified(then).set_accessed(then))
             .unwrap();
     }

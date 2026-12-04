@@ -3199,6 +3199,27 @@ fn demo_clean(item: &Item, freed: &dyn Fn(u64)) {
     freed(item.left());
 }
 
+/// Opens a file or folder so a test can set its dates. Windows needs the
+/// right to write its attributes, and FILE_FLAG_BACKUP_SEMANTICS to open a
+/// folder at all.
+#[cfg(test)]
+fn for_dates(path: &Path) -> fs::File {
+    let mut options = fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3425,8 +3446,9 @@ mod tests {
                 .set_modified(month_ago)
                 .set_accessed(SystemTime::now()),
         );
-        let old_dir = fs::File::open(logs.join("app/old")).unwrap();
-        old_dir.set_modified(month_ago).unwrap();
+        for_dates(&logs.join("app/old"))
+            .set_modified(month_ago)
+            .unwrap();
 
         let guard = Guard::new(&home).unwrap();
         let progress = Progress::default();

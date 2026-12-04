@@ -293,6 +293,10 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
     }
     // Skipped folders aren't read at all, so macOS never asks about them.
     roots.retain(|(path, _)| access::scannable(home, path));
+    // Tests scan a made-up home. The machine's own folders, like Program
+    // Files on a CI runner, would make them slow and depend on what's installed.
+    #[cfg(test)]
+    roots.retain(|(path, _)| path.starts_with(home));
     roots
 }
 
