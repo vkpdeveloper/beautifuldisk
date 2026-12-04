@@ -2,14 +2,20 @@
 //! sizes for a whole batch of entries in one syscall, instead of one
 //! `readdir` plus one `lstat` per entry. Linux has no such call, so it reads
 //! names with `readdir` and sizes with `fstatat` relative to the open folder.
+//! Windows lists with `std::fs::read_dir` and takes sizes from the metadata.
 
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
 #[cfg(target_os = "macos")]
 use std::ffi::c_void;
-use std::ffi::{CString, OsStr};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -24,7 +30,7 @@ pub enum Kind {
 pub struct Entry<'a> {
     pub name: &'a OsStr,
     pub kind: Kind,
-    /// Same value as `MetadataExt::dev`.
+    /// Same value as the platform device identifier (`dev`, volume serial).
     pub dev: u64,
     pub links: u32,
     /// Allocated bytes on disk (0 for directories).
@@ -54,6 +60,7 @@ static BUDGET: AtomicUsize = AtomicUsize::new(0);
 
 /// Raises the open-file limit (256 by default for apps run from a terminal)
 /// and sizes the budget of held-open directories to half of it.
+#[cfg(unix)]
 pub fn raise_fd_limit() {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -69,18 +76,44 @@ pub fn raise_fd_limit() {
     BUDGET.store(limit.rlim_cur as usize / 2, Relaxed);
 }
 
+/// Windows has no small fd limit worth raising; the budget is effectively
+/// unbounded, bounded instead by memory of open handles.
+#[cfg(windows)]
+pub fn raise_fd_limit() {
+    BUDGET.store(4096, Relaxed);
+}
+
+#[cfg(unix)]
 const OPEN_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 /// An open directory.
+#[cfg(unix)]
 pub struct Dir {
     fd: libc::c_int,
     counted: bool,
 }
 
+/// An open directory. Windows keeps the path and reopens it per read.
+#[cfg(windows)]
+pub struct Dir {
+    path: PathBuf,
+    counted: bool,
+}
+
+#[cfg(unix)]
 impl Drop for Dir {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
+        if self.counted {
+            OPEN.fetch_sub(1, Relaxed);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Dir {
+    fn drop(&mut self) {
         if self.counted {
             OPEN.fetch_sub(1, Relaxed);
         }
@@ -97,6 +130,7 @@ fn u64_at(buf: &[u8], at: usize) -> u64 {
     u64::from_ne_bytes(buf[at..at + 8].try_into().unwrap())
 }
 
+#[cfg(unix)]
 impl Dir {
     /// Opens by full path. Does not follow a symlinked `path`.
     pub fn open(path: &Path) -> io::Result<Dir> {
@@ -125,7 +159,44 @@ impl Dir {
         }
         fd.map(|fd| Dir { fd, counted: true })
     }
+}
 
+#[cfg(windows)]
+impl Dir {
+    /// Opens by full path. Does not follow a symlinked or junctioned `path`.
+    pub fn open(path: &Path) -> io::Result<Dir> {
+        let md = std::fs::symlink_metadata(path)?;
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a directory"));
+        }
+        Ok(Dir {
+            path: path.to_path_buf(),
+            counted: false,
+        })
+    }
+
+    /// Opens a child by path. Returns `None` when over budget or on error;
+    /// the caller opens by path then.
+    pub fn open_child(&self, name: &OsStr) -> Option<Dir> {
+        if OPEN.fetch_add(1, Relaxed) >= BUDGET.load(Relaxed) {
+            OPEN.fetch_sub(1, Relaxed);
+            return None;
+        }
+        match Dir::open(&self.path.join(name)) {
+            Ok(dir) => Some(Dir {
+                path: dir.path.clone(),
+                counted: true,
+            }),
+            Err(_) => {
+                OPEN.fetch_sub(1, Relaxed);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Dir {
     /// Calls `f` for every entry.
     #[cfg(target_os = "macos")]
     pub fn read(&self, mut f: impl FnMut(Entry)) -> io::Result<()> {
@@ -248,6 +319,65 @@ impl Dir {
             });
         }
         unsafe { libc::closedir(dir) };
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Dir {
+    /// Calls `f` for every entry.
+    pub fn read(&self, mut f: impl FnMut(Entry)) -> io::Result<()> {
+        // One volume query per directory: junctions and mount points are
+        // reparse points, which report as symlinks, so every real entry
+        // shares this directory's volume. There is no cheap per-entry link
+        // count either, so links stay 1 and hard links count once per path.
+        let dev = crate::winmeta::volume_serial(&self.path);
+
+        struct Seen {
+            name: std::ffi::OsString,
+            kind: Kind,
+            size: u64,
+        }
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(&self.path)? {
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let kind = if ft.is_dir() {
+                Kind::Dir
+            } else if ft.is_file() {
+                Kind::File
+            } else if ft.is_symlink() {
+                Kind::Symlink
+            } else {
+                Kind::Other
+            };
+            let Ok(md) = entry.metadata() else {
+                continue;
+            };
+            seen.push(Seen {
+                name,
+                kind,
+                // Like macOS, folders themselves count as 0 bytes. Windows
+                // has no portable allocated-size query in std, so the
+                // apparent size stands in.
+                size: if kind == Kind::Dir { 0 } else { md.len() },
+            });
+        }
+        for e in &seen {
+            f(Entry {
+                name: &e.name,
+                kind: e.kind,
+                dev,
+                links: 1,
+                size: e.size,
+            });
+        }
         Ok(())
     }
 }

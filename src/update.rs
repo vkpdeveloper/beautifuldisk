@@ -2,8 +2,8 @@
 //!
 //! macOS: Sparkle, bundled in the app. It asks once whether to check on its
 //! own, offers to install updates automatically, and reads its feed from the
-//! newest release. Linux: self_update swaps the binary for the newest
-//! release's.
+//! newest release. Linux and Windows: self_update swaps the binary for the
+//! newest release's.
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
@@ -81,8 +81,12 @@ mod linux {
             .repo_owner("vkpdeveloper")
             .repo_name("beautifuldisk")
             .bin_name("beautifuldisk")
-            // Matches the release's beautiful-disk-linux-x86_64.tar.gz.
-            .target(&format!("linux-{}", std::env::consts::ARCH))
+            // Matches the release's beautifuldisk-<os>-<arch>.<ext> asset.
+            .target(&format!(
+                "{}-{}",
+                if cfg!(windows) { "windows" } else { "linux" },
+                std::env::consts::ARCH
+            ))
             .current_version(env!("CARGO_PKG_VERSION"))
             .show_download_progress(false)
             .show_output(false)

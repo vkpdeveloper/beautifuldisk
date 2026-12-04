@@ -1,7 +1,6 @@
 //! Disk scanning and cleaning. UI-free: workers write into a shared
 //! [`Progress`] that the UI samples every frame.
 
-use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -60,8 +59,11 @@ pub struct Volume {
     pub used: u64,
 }
 
-pub fn volume() -> Volume {
-    let path = CString::new("/").unwrap();
+/// Free and total bytes on the volume `path` sits on.
+#[cfg(unix)]
+fn volume_at(path: &Path) -> Volume {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Volume { total: 0, used: 0 };
@@ -72,6 +74,37 @@ pub fn volume() -> Volume {
         total,
         used: total.saturating_sub(stat.f_bavail as u64 * block),
     }
+}
+
+#[cfg(windows)]
+fn volume_at(path: &Path) -> Volume {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let (mut free, mut total, mut free_total) = (0u64, 0u64, 0u64);
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            &mut total,
+            &mut free_total,
+        )
+    };
+    if ok == 0 {
+        return Volume { total: 0, used: 0 };
+    }
+    Volume {
+        total,
+        used: total.saturating_sub(free),
+    }
+}
+
+pub fn volume() -> Volume {
+    volume_at(&home())
 }
 
 /// Live state of a scan or clean, shared between a worker and the UI.
@@ -195,9 +228,18 @@ impl Progress {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/".into())
+    #[cfg(windows)]
+    {
+        return std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default"));
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into())
+    }
 }
 
 /// Where each category lives. System data is whatever the disk uses beyond these.
@@ -218,7 +260,7 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".Trash"), Category::Trash),
     ];
     // Installed software lives in /usr and /opt plus Flatpak and Snap.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let mut roots = vec![
         ("/usr".into(), Category::Apps),
         ("/opt".into(), Category::Apps),
@@ -233,6 +275,22 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h("Music"), Category::Music),
         (h(".cache"), Category::Caches),
         (h(".local/share/Trash"), Category::Trash),
+    ];
+    // Programs live in Program Files and per-user installs; Temp stands in
+    // for the macOS cache folder. Everything else in AppData is app data,
+    // which the System remainder covers.
+    #[cfg(windows)]
+    let mut roots = vec![
+        (PathBuf::from(r"C:\Program Files"), Category::Apps),
+        (PathBuf::from(r"C:\Program Files (x86)"), Category::Apps),
+        (h("AppData/Local/Programs"), Category::Apps),
+        (h("Pictures"), Category::Photos),
+        (h("Videos"), Category::Movies),
+        (h("Documents"), Category::Documents),
+        (h("Desktop"), Category::Documents),
+        (h("Downloads"), Category::Documents),
+        (h("Music"), Category::Music),
+        (h("AppData/Local/Temp"), Category::Caches),
     ];
     for dev in clutter::EXTRA_ROOTS.iter().copied().chain([
         "Developer",

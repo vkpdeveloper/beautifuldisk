@@ -12,6 +12,8 @@ pub fn path() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk/history.log")
+    } else if cfg!(windows) {
+        home.join("AppData/Local/beautifuldisk/history.log")
     } else {
         // Not under ~/.cache, which App caches empties.
         home.join(".local/state/beautifuldisk/history.log")
@@ -47,6 +49,7 @@ pub fn record(item: &Item, freed: u64, open: Option<&str>) {
 }
 
 /// Local time like "2026-11-17 14:02".
+#[cfg(unix)]
 fn now() -> String {
     // SAFETY: localtime_r and strftime write only into the buffers given.
     unsafe {
@@ -61,5 +64,24 @@ fn now() -> String {
             &tm,
         );
         String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+}
+
+/// Local time like "2026-11-17 14:02".
+#[cfg(windows)]
+fn now() -> String {
+    // SAFETY: localtime_s writes only into `tm`.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_s(&mut tm, &t);
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min
+        )
     }
 }

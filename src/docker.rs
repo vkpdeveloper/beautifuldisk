@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+#[cfg(not(windows))]
+use serde_json::{Map, json};
+use serde_json::Value;
 
 use crate::clutter::run_for;
 
 /// Apps opened from Finder don't get the shell's PATH.
+#[cfg(not(windows))]
 const BINS: [&str; 4] = [
     "/usr/bin/docker",
     "/usr/local/bin/docker",
@@ -22,15 +25,33 @@ const BINS: [&str; 4] = [
     "/Applications/Docker.app/Contents/Resources/bin/docker",
 ];
 
+/// Docker Desktop's CLI, where PATH-less launches won't find it.
+#[cfg(windows)]
+const BINS: [&str; 1] = [r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"];
+
 /// Reads and empties container logs.
 const HELPER: &str = "alpine:3";
 const LOGS: &str = "/var/lib/docker/containers:/c";
 
 /// The log limit "Keep logs small" sets: 3 files of 10 MB per container.
+#[cfg(not(windows))]
 const MAX_SIZE: &str = "10m";
+#[cfg(not(windows))]
 const MAX_FILE: &str = "3";
 
 pub fn find() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        // `where` searches PATH; BINS covers Docker Desktop's private dir.
+        if let Some(out) = run_for(
+            Command::new("where").arg("docker"),
+            Duration::from_secs(5),
+        ) {
+            if let Some(p) = out.lines().next().map(str::trim).filter(|l| !l.is_empty()) {
+                return Some(PathBuf::from(p));
+            }
+        }
+    }
     BINS.into_iter().map(PathBuf::from).find(|p| p.exists())
 }
 
@@ -536,6 +557,7 @@ pub fn clear(bin: &Path, chosen: &Chosen) -> bool {
 }
 
 /// Docker's settings file.
+#[cfg(not(windows))]
 fn settings() -> PathBuf {
     if cfg!(target_os = "macos") {
         crate::disk::home().join(".docker/daemon.json")
@@ -545,7 +567,14 @@ fn settings() -> PathBuf {
 }
 
 /// Whether the daemon limits new containers' logs, and whether we can set
-/// that limit.
+/// that limit. Docker Desktop on Windows keeps engine settings in its own
+/// store, which this doesn't write, so the option stays hidden there.
+#[cfg(windows)]
+fn daemon_limit() -> (bool, bool) {
+    (false, false)
+}
+
+#[cfg(not(windows))]
 fn daemon_limit() -> (bool, bool) {
     let text = std::fs::read_to_string(settings()).unwrap_or_default();
     let config: Value = serde_json::from_str(&text).unwrap_or(json!({}));
@@ -559,6 +588,7 @@ fn daemon_limit() -> (bool, bool) {
 
 /// The settings with the log limit added, keeping everything else. None if
 /// the file isn't JSON, so it is never overwritten with a guess.
+#[cfg(not(windows))]
 fn with_limit(text: &str) -> Option<String> {
     let mut config: Map<String, Value> = if text.trim().is_empty() {
         Map::new()
@@ -576,6 +606,12 @@ fn with_limit(text: &str) -> Option<String> {
 
 /// Sets the log limit and restarts Docker so it applies. On Linux this asks
 /// for the password. Returns whether Docker came back with the limit.
+#[cfg(windows)]
+pub fn keep_logs_small(_bin: &Path) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
 pub fn keep_logs_small(bin: &Path) -> bool {
     let path = settings();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -685,6 +721,7 @@ pub fn demo() -> Docker {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
     fn adds_the_limit_and_keeps_other_settings() {
         let text = r#"{"builder":{"gc":{"enabled":true}},"log-opts":{"compress":"true"}}"#;

@@ -33,6 +33,8 @@ mod fsevents {
 }
 mod icons;
 mod sound;
+#[cfg(windows)]
+mod winmeta;
 mod tree;
 mod treemap;
 mod ui;
@@ -173,6 +175,10 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(match at {
                 Some((x, y)) => WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), window)),
+                // Windows opens the card maximized; macOS and Linux center it.
+                None if cfg!(windows) => {
+                    WindowBounds::Maximized(Bounds::centered(None, window, cx))
+                }
                 None => WindowBounds::centered(window, cx),
             }),
             // macOS: no title bar. Linux: the title shows in the taskbar and
@@ -183,7 +189,9 @@ fn main() {
             }),
             // Matches beautifuldisk.desktop, so Linux docks show its icon.
             app_id: Some("beautifuldisk".into()),
-            is_resizable: false,
+            // Windows opens maximized, so it needs the maximize/restore
+            // buttons that is_resizable controls.
+            is_resizable: cfg!(windows),
             ..Default::default()
         };
         open_window(options, cx, |_, cx| {

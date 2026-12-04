@@ -42,6 +42,7 @@ pub(super) fn locked(dir: &Path) -> bool {
 /// is a link to "hostname-pid", and one left by a crash stays behind, as
 /// test browsers often do. One made under another hostname is stale too:
 /// a running app would have used this one.
+#[cfg(unix)]
 fn chromium_running(lock: &Path) -> bool {
     let Ok(target) = fs::read_link(lock) else {
         // A plain file, or none at all.
@@ -62,106 +63,134 @@ fn chromium_running(lock: &Path) -> bool {
         || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
+/// Windows Chromium keeps no hostname-pid link; any lock that exists counts.
+#[cfg(windows)]
+fn chromium_running(lock: &Path) -> bool {
+    fs::symlink_metadata(lock).is_ok()
+}
+
 pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     let mut found = Vec::new();
     let mac = cfg!(target_os = "macos");
-    let support = home.join(if mac {
-        "Library/Application Support"
+    // Windows splits app data between Roaming and Local; browsers live in
+    // Local, most settings in Roaming.
+    let supports: Vec<PathBuf> = if mac {
+        vec![home.join("Library/Application Support")]
+    } else if cfg!(windows) {
+        vec![
+            home.join("AppData/Roaming"),
+            home.join("AppData/Local"),
+        ]
     } else {
-        ".config"
-    });
+        vec![home.join(".config")]
+    };
     let category = |path: &Path| category_of(roots, path);
-
-    found.extend(electron(&support, category(&support)));
-    found.extend(test_profiles(&support, category(&support)));
-    found.extend(agent_versions(home, roots));
-
     let contents = |paths: Vec<PathBuf>| {
         let paths = sized(paths);
         let bytes = paths.iter().map(|(_, b)| b).sum();
         (bytes, How::Contents(paths, Vec::new()))
     };
 
-    let codex = support.join("Codex/Crashpad/pending");
-    let (bytes, how) = contents(vec![codex.clone()]);
-    found.push(Found {
-        name: "Codex crash reports".into(),
-        detail: "Crash reports waiting to be sent.".into(),
-        hue: 160.0,
-        icon: Source::App("com.openai.codex", Some(Logo::OpenAi)),
-        icon_file: None,
-        category: category(&codex),
-        pick: Pick::On,
-        bytes,
-        how,
-    });
+    found.extend(agent_versions(home, roots));
+    for support in &supports {
+        let category = category(support);
+        found.extend(electron(support, category));
+        found.extend(test_profiles(support, category));
 
-    // Chrome downloads these again when a feature needs them.
-    let chromes: &[&str] = if mac {
-        &["Google/Chrome", "Chromium"]
-    } else {
-        &["google-chrome", "chromium"]
-    };
-    let models: Vec<(PathBuf, u64)> = chromes
-        .iter()
-        .flat_map(|c| children(&support.join(c)))
-        .filter(|p| {
-            p.file_name().is_some_and(|n| {
-                let n = n.to_string_lossy();
-                n.starts_with("OptGuideOnDevice") || n == "optimization_guide_model_store"
+        let codex = support.join("Codex/Crashpad/pending");
+        let (bytes, how) = contents(vec![codex.clone()]);
+        found.push(Found {
+            name: "Codex crash reports".into(),
+            detail: "Crash reports waiting to be sent.".into(),
+            hue: 160.0,
+            icon: Source::App("com.openai.codex", Some(Logo::OpenAi)),
+            icon_file: None,
+            category,
+            pick: Pick::On,
+            bytes,
+            how,
+        });
+
+        // Chrome downloads these again when a feature needs them.
+        let chromes: &[&str] = if mac {
+            &["Google/Chrome", "Chromium"]
+        } else if cfg!(windows) {
+            &[
+                "Google/Chrome",
+                "Chromium",
+                "Microsoft/Edge",
+                "BraveSoftware/Brave-Browser",
+            ]
+        } else {
+            &["google-chrome", "chromium"]
+        };
+        let models: Vec<(PathBuf, u64)> = chromes
+            .iter()
+            .flat_map(|c| children(&support.join(c)))
+            .filter(|p| {
+                p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with("OptGuideOnDevice") || n == "optimization_guide_model_store"
+                })
             })
-        })
-        .map(|p| {
-            let bytes = dir_size(&p);
-            (p, bytes)
-        })
-        .collect();
-    found.push(Found {
-        name: "Chrome AI models".into(),
-        detail: "Models Chrome downloaded for its AI features. Downloaded again when needed."
-            .into(),
-        hue: 220.0,
-        icon: Source::App("com.google.Chrome", None),
-        icon_file: None,
-        category: category(&support),
-        pick: Pick::On,
-        bytes: models.iter().map(|(_, b)| b).sum(),
-        how: How::Paths(models),
-    });
+            .map(|p| {
+                let bytes = dir_size(&p);
+                (p, bytes)
+            })
+            .collect();
+        found.push(Found {
+            name: "Chrome AI models".into(),
+            detail: "Models Chrome downloaded for its AI features. Downloaded again when needed."
+                .into(),
+            hue: 220.0,
+            icon: Source::App("com.google.Chrome", None),
+            icon_file: None,
+            category,
+            pick: Pick::On,
+            bytes: models.iter().map(|(_, b)| b).sum(),
+            how: How::Paths(models),
+        });
+    }
 
     let steam_roots = if mac {
-        vec![support.join("Steam")]
+        vec![supports[0].join("Steam")]
+    } else if cfg!(windows) {
+        // Program Files is outside home; clearing there needs an elevated
+        // delete the guard refuses, so there is nothing safe to offer.
+        Vec::new()
     } else {
         vec![
             home.join(".local/share/Steam"),
             home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
         ]
     };
-    let steam: Vec<PathBuf> = steam_roots
-        .iter()
-        .flat_map(|root| {
-            [
-                "appcache/httpcache",
-                "config/htmlcache",
-                "steamapps/shadercache",
-                "depotcache",
-                "logs",
-            ]
-            .map(|p| root.join(p))
-        })
-        .collect();
-    let (bytes, how) = contents(steam);
-    found.push(Found {
-        name: "Steam caches".into(),
-        detail: "Web pages, shaders and logs. Rebuilt by Steam.".into(),
-        hue: 215.0,
-        icon: Source::App("com.valvesoftware.steam", None),
-        icon_file: None,
-        category: category(&steam_roots[0]),
-        pick: Pick::On,
-        bytes,
-        how,
-    });
+    if !steam_roots.is_empty() {
+        let steam: Vec<PathBuf> = steam_roots
+            .iter()
+            .flat_map(|root| {
+                [
+                    "appcache/httpcache",
+                    "config/htmlcache",
+                    "steamapps/shadercache",
+                    "depotcache",
+                    "logs",
+                ]
+                .map(|p| root.join(p))
+            })
+            .collect();
+        let (bytes, how) = contents(steam);
+        found.push(Found {
+            name: "Steam caches".into(),
+            detail: "Web pages, shaders and logs. Rebuilt by Steam.".into(),
+            hue: 215.0,
+            icon: Source::App("com.valvesoftware.steam", None),
+            icon_file: None,
+            category: category(&steam_roots[0]),
+            pick: Pick::On,
+            bytes,
+            how,
+        });
+    }
 
     if mac {
         let updates: Vec<PathBuf> = ["iPhone", "iPad", "iPod", "Apple TV"]
@@ -552,7 +581,7 @@ fn old_kegs(prefix: &Path) -> Vec<PathBuf> {
     old
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

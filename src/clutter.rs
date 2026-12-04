@@ -2,7 +2,8 @@
 //! old backups, found from the scanned tree and cleared on request.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -1044,6 +1045,10 @@ pub const EXTRA_ROOTS: &[&str] = &[
     ".docker",
     ".oh-my-zsh",
     ".expo",
+    ".vscode",
+    ".dotnet",
+    ".azure",
+    "scoop",
 ];
 
 /// The category the scan counted `path` under: its deepest root's.
@@ -1106,6 +1111,8 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     // Everything else in the user cache folder, minus what the specs above cover.
     let caches = home.join(if cfg!(target_os = "macos") {
         "Library/Caches"
+    } else if cfg!(windows) {
+        "AppData/Local/Temp"
     } else {
         ".cache"
     });
@@ -1120,9 +1127,17 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
                     .is_some_and(|n| protected_cache(&n.to_string_lossy()))
         })
         .collect();
+    let (app_caches_name, app_caches_detail) = if cfg!(windows) {
+        (
+            "Temporary files",
+            "Files apps left in Temp. Ones in use are kept.",
+        )
+    } else {
+        ("App caches", "Apps rebuild these when they need them.")
+    };
     found.push(Found {
-        name: "App caches".into(),
-        detail: "Apps rebuild these when they need them.".into(),
+        name: app_caches_name.into(),
+        detail: app_caches_detail.into(),
         hue: 30.0,
         icon: Source::File,
         icon_file: Some(caches.clone()),
@@ -1525,11 +1540,21 @@ fn app_logs(home: &Path) -> Vec<(PathBuf, Duration)> {
                 30 * DAY,
             ),
         ]
+    } else if cfg!(windows) {
+        vec![
+            (home.join("AppData/Local/CrashDumps"), 30 * DAY),
+            (
+                home.join("AppData/Local/Microsoft/Windows/WER"),
+                30 * DAY,
+            ),
+        ]
     } else {
         Vec::new()
     };
     let homes: &[&str] = if cfg!(target_os = "macos") {
         &["Library/Application Support"]
+    } else if cfg!(windows) {
+        &["AppData/Local", "AppData/Roaming"]
     } else {
         &[".config", ".local/share", ".local/state"]
     };
@@ -1672,6 +1697,77 @@ fn find_worktrees(index: &Index, dir: &Path) -> Vec<(PathBuf, u64)> {
     found
 }
 
+/// Bytes the filesystem allocates for `path`, like `st_blocks * 512`.
+#[cfg(unix)]
+fn alloc(path: &Path, md: &fs::Metadata) -> u64 {
+    let _ = path;
+    md.blocks() * 512
+}
+
+#[cfg(windows)]
+fn alloc(path: &Path, md: &fs::Metadata) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut high = 0u32;
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    if low == u32::MAX && high == u32::MAX {
+        return md.len();
+    }
+    ((high as u64) << 32) | low as u64
+}
+
+/// What clearing charges against `path`: allocated bytes split between hard
+/// links, like the scan counts them.
+fn charged(path: &Path, md: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    let nlink = md.nlink().max(1);
+    // Windows has no cheap per-file link count; like the scan, each link
+    // counts its full size.
+    #[cfg(windows)]
+    let nlink = 1u64;
+    alloc(path, md) / nlink
+}
+
+/// The device `path` is on, so clearing never crosses disks.
+#[cfg(unix)]
+fn dev_of(_path: &Path, md: &fs::Metadata) -> u64 {
+    md.dev()
+}
+
+#[cfg(windows)]
+fn dev_of(path: &Path, _md: &fs::Metadata) -> u64 {
+    crate::winmeta::volume_serial(path)
+}
+
+/// The owner id `Guard` compares against. Windows has no uid; everything
+/// under home belongs to the user, and the device check still applies.
+#[cfg(unix)]
+fn owner_of(md: &fs::Metadata) -> u32 {
+    md.uid()
+}
+
+#[cfg(windows)]
+fn owner_of(_md: &fs::Metadata) -> u32 {
+    u32::MAX
+}
+
+/// The user id [`Guard`] stores; `u32::MAX` on Windows, matching
+/// [`owner_of`]'s answer for every file.
+#[cfg(unix)]
+fn self_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(windows)]
+fn self_uid() -> u32 {
+    u32::MAX
+}
+
 /// Whether a worktree has uncommitted work or was used recently. Errs on
 /// the side of keeping it.
 fn in_use(worktree: &Path) -> bool {
@@ -1714,13 +1810,20 @@ fn installers(downloads: &Path) -> Vec<(PathBuf, u64)> {
                 ".deb",
                 ".rpm",
                 ".appimage",
+                ".msi",
+                ".msix",
+                ".appx",
             ]
             .iter()
             .any(|ext| name.ends_with(ext))
         })
         .filter_map(|e| {
             let md = e.metadata().ok()?;
-            md.is_file().then(|| (e.path(), md.blocks() * 512))
+            md.is_file().then(|| {
+                let path = e.path();
+                let bytes = alloc(&path, &md);
+                (path, bytes)
+            })
         })
         .collect()
 }
@@ -1809,8 +1912,12 @@ struct Guard {
 impl Guard {
     /// None when clearing would be unsafe: running as root, or no real home.
     fn new(home: &Path) -> Option<Guard> {
-        let uid = unsafe { libc::geteuid() };
-        if uid == 0 || !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
+        let uid = self_uid();
+        #[cfg(unix)]
+        if uid == 0 {
+            return None;
+        }
+        if !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
             return None;
         }
         Some(Guard {
@@ -1838,7 +1945,7 @@ impl Guard {
             }
         }
         let md = fs::symlink_metadata(path).ok()?;
-        (md.uid() == self.uid).then(|| md.dev())
+        (owner_of(&md) == self.uid).then(|| dev_of(path, &md))
     }
 }
 
@@ -1879,12 +1986,34 @@ fn emulator_running(avd: &Path) -> bool {
     let Ok(pid) = lock.trim_end_matches('\0').trim().parse::<u32>() else {
         return false;
     };
+    running_pid(pid, "qemu") || running_pid(pid, "emulator")
+}
+
+/// Whether process `pid`'s image name contains `needle`.
+#[cfg(unix)]
+fn running_pid(pid: u32, needle: &str) -> bool {
     Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(needle))
+}
+
+/// tasklist's CSV line for `pid`, like `"qemu-system-x86_64.exe","1234",…`.
+#[cfg(windows)]
+fn running_pid(pid: u32, needle: &str) -> bool {
+    Command::new("tasklist")
+        .args([
+            "/FI",
+            &format!("PID eq {pid}"),
+            "/FO",
+            "CSV",
+            "/NH",
+        ])
+        .output()
         .is_ok_and(|o| {
-            let name = String::from_utf8_lossy(&o.stdout);
-            name.contains("qemu") || name.contains("emulator")
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&needle.to_lowercase())
         })
 }
 
@@ -2039,7 +2168,7 @@ const PKEXEC: &str = "/usr/bin/pkexec";
 /// Package managers' download caches outside home. Each package manager
 /// empties its own, so clearing never deletes system files itself.
 fn system_caches() -> Vec<Found> {
-    if cfg!(target_os = "macos") || !Path::new(PKEXEC).exists() {
+    if cfg!(any(target_os = "macos", windows)) || !Path::new(PKEXEC).exists() {
         return Vec::new();
     }
     let has = |p: &str| Path::new(p).exists();
@@ -2096,7 +2225,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
         return 0;
     };
     if !md.is_dir() {
-        return md.blocks() * 512 / md.nlink().max(1);
+        return charged(path, &md);
     }
     fs::read_dir(path).map_or(0, |entries| {
         entries.flatten().map(|e| dir_size(&e.path())).sum()
@@ -2198,8 +2327,8 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     let Ok(md) = fs::symlink_metadata(path) else {
         return;
     };
-    if md.dev() != dev
-        || md.uid() != clear.guard.uid
+    if dev_of(path, &md) != dev
+        || owner_of(&md) != clear.guard.uid
         || path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().contains(E5RT))
@@ -2210,14 +2339,26 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
         clear.progress.show(path);
         if fs::remove_file(path).is_ok() {
             // Same share-per-link counting as the scan.
-            (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+            (clear.freed)(charged(path, &md));
         }
         return;
     }
-    // Go's module cache is read-only; entries can't be removed until the
-    // folder is writable again.
+    // Go's module cache is read-only on Unix; Windows marks some caches
+    // read-only too. Entries can't go until the folder is writable again.
+    #[cfg(unix)]
     if md.mode() & 0o700 != 0o700 {
+        use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(md.mode() | 0o700));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if md.file_attributes() & 0x1 != 0 {
+            // FILE_ATTRIBUTE_READONLY
+            let mut permissions = md.permissions();
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
     }
     if let Ok(entries) = fs::read_dir(path) {
         let children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
@@ -2239,8 +2380,8 @@ fn remove_old(dir: &Path, dev: u64, cutoff: SystemTime, skip: &[PathBuf], clear:
             continue;
         };
         if skip.contains(&path)
-            || md.dev() != dev
-            || md.uid() != clear.guard.uid
+            || dev_of(&path, &md) != dev
+            || owner_of(&md) != clear.guard.uid
             || entry.file_name().to_string_lossy().contains(E5RT)
         {
             continue;
@@ -2252,7 +2393,7 @@ fn remove_old(dir: &Path, dev: u64, cutoff: SystemTime, skip: &[PathBuf], clear:
         } else if md.modified().is_ok_and(|m| m < cutoff) {
             clear.progress.show(&path);
             if fs::remove_file(&path).is_ok() {
-                (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+                (clear.freed)(charged(&path, &md));
             }
         }
     }
@@ -2273,9 +2414,7 @@ fn old_size_before(dir: &Path, cutoff: SystemTime, skip: &[PathBuf]) -> u64 {
         .filter(|p| !skip.contains(p))
         .map(|p| match fs::symlink_metadata(&p) {
             Ok(md) if md.is_dir() => old_size_before(&p, cutoff, skip),
-            Ok(md) if md.modified().is_ok_and(|m| m < cutoff) => {
-                md.blocks() * 512 / md.nlink().max(1)
-            }
+            Ok(md) if md.modified().is_ok_and(|m| m < cutoff) => charged(&p, &md),
             _ => 0,
         })
         .sum()
@@ -2451,6 +2590,8 @@ mod tests {
         fs::remove_dir_all(avd.parent().unwrap()).unwrap();
     }
 
+    // Symlinks need privileges Windows doesn't grant by default.
+    #[cfg(unix)]
     #[test]
     fn clearing_stays_inside_home() {
         let root = std::env::temp_dir().join(format!("bd-guard-{}", std::process::id()));
@@ -2636,6 +2777,8 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
+    // The fixture paths are the Unix layouts.
+    #[cfg(unix)]
     #[test]
     fn finds_app_logs_but_not_chat_history() {
         let home = std::env::temp_dir().join(format!("bd-logs-{}", std::process::id()));

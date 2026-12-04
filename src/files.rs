@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File as FsFile};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -223,6 +224,52 @@ fn marked_screenshot(_path: &Path) -> bool {
     false
 }
 
+/// The device `path` sits on, for telling one file from another.
+#[cfg(unix)]
+fn dev_of(_path: &Path, md: &fs::Metadata) -> u64 {
+    md.dev()
+}
+
+#[cfg(windows)]
+fn dev_of(path: &Path, _md: &fs::Metadata) -> u64 {
+    crate::winmeta::volume_serial(path)
+}
+
+/// A file's identity on its volume: inode on Unix, file index on Windows.
+#[cfg(unix)]
+fn ino_of(_path: &Path, md: &fs::Metadata) -> u64 {
+    md.ino()
+}
+
+#[cfg(windows)]
+fn ino_of(path: &Path, _md: &fs::Metadata) -> u64 {
+    crate::winmeta::file_id(path).1
+}
+
+/// Bytes the filesystem allocates for `path`, like `st_blocks * 512`.
+#[cfg(unix)]
+fn alloc(path: &Path, md: &fs::Metadata) -> u64 {
+    let _ = path;
+    md.blocks() * 512
+}
+
+#[cfg(windows)]
+fn alloc(path: &Path, md: &fs::Metadata) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut high = 0u32;
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    if low == u32::MAX && high == u32::MAX {
+        return md.len();
+    }
+    ((high as u64) << 32) | low as u64
+}
+
 struct Seen {
     file: File,
     len: u64,
@@ -278,8 +325,8 @@ fn walk<'s>(
             continue;
         }
         let file = File {
+            size: alloc(&path, &md),
             path,
-            size: md.blocks() * 512,
             modified: md.modified().unwrap_or(now),
         };
         let old = now.duration_since(file.modified).unwrap_or_default() > OLD;
@@ -287,10 +334,11 @@ fn walk<'s>(
             shots.push(file.clone());
         }
         if md.len() >= MIN_COPY {
+            let id = (dev_of(&file.path, &md), ino_of(&file.path, &md));
             big.push(Seen {
                 file,
                 len: md.len(),
-                id: (md.dev(), md.ino()),
+                id,
                 root,
             });
         }
@@ -604,9 +652,13 @@ pub fn put_back(moved: &[(PathBuf, PathBuf)]) {
             let _ = fs::rename(to, from);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     for (_, to) in moved {
         let _ = fs::remove_file(linux::info_path(to));
+    }
+    #[cfg(windows)]
+    for (_, to) in moved {
+        let _ = fs::remove_file(win::info_path(to));
     }
 }
 
@@ -621,14 +673,19 @@ fn trash_one(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(moved?.path()?.to_string()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn trash_one(path: &Path) -> Option<PathBuf> {
     linux::trash(path)
 }
 
+#[cfg(windows)]
+fn trash_one(path: &Path) -> Option<PathBuf> {
+    win::trash(path)
+}
+
 /// The freedesktop.org Trash: the file goes in `files/`, and a note of where
 /// it came from in `info/`, so file managers can put it back too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod linux {
     use super::*;
 
@@ -756,7 +813,223 @@ fn thumb(path: &Path) -> Option<Thumb> {
     Some(Thumb { w, h, rgb })
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The Windows Recycle Bin: the file moves to `$Recycle.Bin\<SID>` as
+/// `$R<tag><ext>` with a `$I<tag><ext>` index holding its original path, so
+/// Explorer lists and restores it like anything else.
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::path::Component;
+
+    /// `C:\` for a path on `C:`, None for drive-relative or UNC paths (no
+    /// Recycle Bin there).
+    fn volume_root(path: &Path) -> Option<PathBuf> {
+        let mut root = PathBuf::new();
+        for c in path.components() {
+            match c {
+                Component::Prefix(_) => root.push(c.as_os_str()),
+                Component::RootDir => {
+                    root.push(c.as_os_str());
+                    return Some(root);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The user's SID like "S-1-5-21-…", which names their Recycle Bin.
+    fn sid() -> Option<String> {
+        let out = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        // "MACHINE\user","S-1-5-21-…"
+        let text = String::from_utf8_lossy(&out.stdout);
+        let second = text.split("\",\"").nth(1)?;
+        Some(second.trim_end_matches('"').to_owned())
+    }
+
+    /// The `$I…` index file for a trashed `$R…` path.
+    pub fn info_path(trashed: &Path) -> PathBuf {
+        if let Some(name) = trashed.file_name().and_then(|n| n.to_str())
+            && let Some(rest) = name.strip_prefix("$R")
+        {
+            return trashed.with_file_name(format!("$I{rest}"));
+        }
+        trashed.with_extension("trashinfo")
+    }
+
+    /// The `$I` file's bytes: version 2, the file's size, the deletion time
+    /// as a FILETIME, then the original path in UTF-16LE.
+    fn index_file(path: &Path, size: u64) -> Option<Vec<u8>> {
+        use std::os::windows::ffi::OsStrExt;
+        // FILETIME counts 100 ns since 1601-01-01; Unix time starts 1970.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        let filetime = (now.as_secs() + 11_644_473_600) * 10_000_000 + now.subsec_nanos() as u64 / 100;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let mut out = Vec::with_capacity(28 + wide.len() * 2 + 2);
+        out.extend_from_slice(&2u64.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&filetime.to_le_bytes());
+        out.extend_from_slice(&((wide.len() + 1) as u32).to_le_bytes());
+        for unit in wide.iter().chain(std::iter::once(&0)) {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        Some(out)
+    }
+
+    pub fn trash(path: &Path) -> Option<PathBuf> {
+        let dir = volume_root(path)?.join("$Recycle.Bin").join(sid()?);
+        fs::create_dir_all(&dir).ok()?;
+        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let name = file_name(path);
+        let ext = match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => format!(".{e}"),
+            _ => String::new(),
+        };
+        // $R plus six characters, like Explorer's own names.
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let mut salt = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0) as usize;
+        let (to, info) = loop {
+            salt = salt.wrapping_mul(1103515245).wrapping_add(12345);
+            let tag: String = (0..6)
+                .map(|_| alphabet[salt.wrapping_add(salt.rotate_left(7) >> 3) % alphabet.len()] as char)
+                .collect();
+            let to = dir.join(format!("$R{tag}{ext}"));
+            let info = dir.join(format!("$I{tag}{ext}"));
+            if fs::symlink_metadata(&to).is_err() && fs::symlink_metadata(&info).is_err() {
+                break (to, info);
+            }
+        };
+        fs::rename(path, &to).ok()?;
+        match index_file(path, size) {
+            Some(bytes) if fs::write(&info, &bytes).is_ok() => Some(to),
+            _ => {
+                let _ = fs::rename(&to, path);
+                None
+            }
+        }
+    }
+}
+
+/// A picture of the file: the image itself when it decodes (photos,
+/// screenshots), else the icon Windows shows for it.
+#[cfg(windows)]
+fn thumb(path: &Path) -> Option<Thumb> {
+    image_thumb(path).or_else(|| icon_thumb(path))
+}
+
+/// Decodes common image formats and shrinks to a tile.
+#[cfg(windows)]
+fn image_thumb(path: &Path) -> Option<Thumb> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") {
+        return None;
+    }
+    let img = image::open(path).ok()?.thumbnail(96, 96).to_rgb8();
+    let (w, h) = img.dimensions();
+    Some(Thumb {
+        w: w as usize,
+        h: h as usize,
+        rgb: img.pixels().map(|p| p.0).collect(),
+    })
+}
+
+/// The file's icon drawn into a 64×64 bitmap, composited over the tile's
+/// dark background like the macOS version.
+#[cfg(windows)]
+fn icon_thumb(path: &Path) -> Option<Thumb> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+        DeleteDC, DeleteObject, DIB_RGB_COLORS, GetDC, ReleaseDC, SelectObject,
+    };
+    use windows_sys::Win32::UI::Shell::{SHGFI_ICON, SHGFI_LARGEICON, SHFILEINFOW, SHGetFileInfoW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx};
+
+    const S: i32 = 64;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut shfi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let got = unsafe {
+        SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut shfi,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if got == 0 || shfi.hIcon.is_null() {
+        return None;
+    }
+    let hicon = shfi.hIcon;
+
+    unsafe {
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = S;
+        bmi.bmiHeader.biHeight = -S; // top-down rows
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateDIBSection(
+            mem,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            DestroyIcon(hicon);
+            return None;
+        }
+        let old = SelectObject(mem, bmp);
+        std::ptr::write_bytes(bits as *mut u8, 0, (S * S * 4) as usize);
+        DrawIconEx(mem, 0, 0, hicon, S, S, 0, std::ptr::null_mut(), DI_NORMAL);
+        let px = std::slice::from_raw_parts(bits as *const u8, (S * S * 4) as usize);
+        // Premultiplied BGRA over the tile's dark background.
+        let over = |c: u8, a: u8, bg: u16| (c as u16 + bg * (255 - a as u16) / 255).min(255) as u8;
+        let rgb: Vec<[u8; 3]> = px
+            .chunks_exact(4)
+            .map(|p| {
+                [
+                    over(p[0], p[3], 0x1b),
+                    over(p[1], p[3], 0x1b),
+                    over(p[2], p[3], 0x1e),
+                ]
+            })
+            .collect();
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        DestroyIcon(hicon);
+        Some(Thumb {
+            w: S as usize,
+            h: S as usize,
+            rgb,
+        })
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn thumb(_path: &Path) -> Option<Thumb> {
     None
 }

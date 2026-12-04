@@ -120,7 +120,92 @@ fn app_icon(_bundle: &str) -> Option<Image> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The icon Windows shows for `path`, rendered to a PNG.
+#[cfg(windows)]
+fn file_icon(path: &str) -> Option<Image> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+        DeleteDC, DeleteObject, DIB_RGB_COLORS, GetDC, ReleaseDC, SelectObject,
+    };
+    use windows_sys::Win32::UI::Shell::{SHGFI_ICON, SHGFI_LARGEICON, SHFILEINFOW, SHGetFileInfoW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx};
+
+    if !Path::new(path).exists() {
+        return None;
+    }
+    const S: i32 = 64;
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut shfi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let got = unsafe {
+        SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut shfi,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if got == 0 || shfi.hIcon.is_null() {
+        return None;
+    }
+    let hicon = shfi.hIcon;
+
+    let rgba = unsafe {
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = S;
+        bmi.bmiHeader.biHeight = -S;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            DestroyIcon(hicon);
+            return None;
+        }
+        let old = SelectObject(mem, bmp);
+        std::ptr::write_bytes(bits as *mut u8, 0, (S * S * 4) as usize);
+        DrawIconEx(mem, 0, 0, hicon, S, S, 0, std::ptr::null_mut(), DI_NORMAL);
+        let px = std::slice::from_raw_parts(bits as *const u8, (S * S * 4) as usize);
+        // BGRA, unpremultiplied where the icon has alpha.
+        let mut rgba = Vec::with_capacity(px.len());
+        for p in px.chunks_exact(4) {
+            let a = p[3] as u16;
+            let un = |c: u8| {
+                if a == 0 {
+                    0
+                } else {
+                    ((c as u16 * 255 + a / 2) / a).min(255) as u8
+                }
+            };
+            rgba.extend_from_slice(&[un(p[2]), un(p[1]), un(p[0]), p[3]]);
+        }
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        DestroyIcon(hicon);
+        rgba
+    };
+
+    let buf = image::RgbaImage::from_raw(S as u32, S as u32, rgba)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(buf)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(Image::from_bytes(ImageFormat::Png, out.into_inner()))
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 fn file_icon(_path: &str) -> Option<Image> {
     None
 }
