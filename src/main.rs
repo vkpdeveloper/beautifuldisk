@@ -6,6 +6,7 @@ mod card;
 mod clutter;
 mod disk;
 mod docker;
+mod feedback;
 mod files;
 #[cfg(target_os = "macos")]
 mod fsevents;
@@ -55,6 +56,7 @@ actions!(
         CloseWindow,
         CheckForUpdates,
         ShowSettings,
+        SendFeedback,
         Dismiss,
         ZoomIn,
         ZoomOut,
@@ -187,6 +189,9 @@ fn main() {
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-,", ShowSettings, None),
             KeyBinding::new("escape", Dismiss, Some("Card")),
+            // The feedback window closes on its own, without quitting.
+            KeyBinding::new("escape", Dismiss, Some("Feedback")),
+            KeyBinding::new("secondary-w", Dismiss, Some("Feedback")),
             // "secondary" is Cmd on macOS and Ctrl on Linux.
             KeyBinding::new("secondary-=", ZoomIn, None),
             KeyBinding::new("secondary-+", ZoomIn, None),
@@ -213,6 +218,7 @@ fn main() {
                 show_settings(cx);
             })
         });
+        cx.on_action(|_: &SendFeedback, cx| feedback::open(cx));
         cx.on_action(|_: &ZoomIn, cx| ui::change(ui::Change::In, cx));
         cx.on_action(|_: &ZoomOut, cx| ui::change(ui::Change::Out, cx));
         cx.on_action(|_: &ZoomReset, cx| ui::change(ui::Change::Reset, cx));
@@ -222,6 +228,7 @@ fn main() {
             cx.set_menus([Menu::new("Beautiful Disk").items([
                 MenuItem::action("Settings…", ShowSettings),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::action("Send Feedback…", SendFeedback),
                 MenuItem::separator(),
                 MenuItem::action("Quit Beautiful Disk", Quit),
             ])]);

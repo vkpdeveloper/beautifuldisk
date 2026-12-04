@@ -29,13 +29,13 @@ mod tip;
 mod update;
 mod your_files;
 
-const BG: u32 = 0x161618;
-const FG: u32 = 0xededef;
-const MUTED: u32 = 0x8b8b90;
+pub(crate) const BG: u32 = 0x161618;
+pub(crate) const FG: u32 = 0xededef;
+pub(crate) const MUTED: u32 = 0x8b8b90;
 /// Caution: what wasn't cleared, Docker's log warning, data that can't come back.
-const WARN: u32 = 0xe8a84a;
+pub(crate) const WARN: u32 = 0xe8a84a;
 const LINE: u32 = 0x26262a;
-const OK: u32 = 0x4ccb76;
+pub(crate) const OK: u32 = 0x4ccb76;
 
 /// How often the app scans on its own, so the window is fresh when opened.
 const RESCAN_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
