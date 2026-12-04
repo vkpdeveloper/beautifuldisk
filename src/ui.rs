@@ -138,6 +138,8 @@ pub fn change(change: Change, cx: &mut App) {
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, _| {
             window.resize(window_size(screen));
+            // Only macOS has traffic lights.
+            #[cfg(target_os = "macos")]
             window.set_traffic_light_position(traffic_lights());
             window.refresh();
         });
