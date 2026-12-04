@@ -3,6 +3,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh
 # macOS 13 or later: the app from the latest DMG, in /Applications.
 # Linux (x86_64): the binary in ~/.local/bin, with an app menu entry and icon.
+# Windows (Git Bash and the like): hands over to install.ps1, which
+# PowerShell users run directly.
 # Running it again updates in place and reopens the app.
 set -eu
 
@@ -114,8 +116,14 @@ EOF
   fi
 }
 
+install_windows() {
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+    "irm https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.ps1 | iex"
+}
+
 case "$(uname -s)-$(uname -m)" in
   Darwin-*) install_mac ;;
   Linux-x86_64) install_linux ;;
-  *) echo "Beautiful Disk runs on macOS and x86_64 Linux." >&2; exit 1 ;;
+  MINGW*|MSYS*|CYGWIN*) install_windows ;;
+  *) echo "Beautiful Disk runs on macOS, x86_64 Linux and Windows." >&2; exit 1 ;;
 esac

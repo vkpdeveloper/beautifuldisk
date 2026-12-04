@@ -50,11 +50,17 @@ Beautiful Disk is a native desktop app, written in Rust, that scans your whole d
 curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh
 ```
 
-Works on Macs with Apple silicon or Intel (macOS 13 or later) and on x86_64 Linux, then opens the app. Run it again to update.
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.ps1 | iex
+```
+
+Works on Macs with Apple silicon or Intel (macOS 13 or later), x86_64 Linux and 64-bit Windows (x64 or Arm), then opens the app. Run it again to update.
 
 - **macOS:** installs `Beautiful Disk.app` in `/Applications`. You can also download [`Beautiful-Disk.dmg`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg) and drag the app to Applications. The app is not notarized yet, so a copy from the DMG is stopped the first time: go to System Settings, Privacy & Security, and click Open Anyway. The Terminal command skips this.
 - **Linux:** installs to `~/.local/bin` with an app menu entry. Needs X11 or Wayland and Vulkan drivers.
-- **Windows:** download [`beautiful-disk-windows-x86_64.zip`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip) (or the `aarch64` zip for Windows on Arm), unzip it and run `beautifuldisk.exe`. It updates itself. The app is not signed yet, so SmartScreen may stop it the first time: click More info, then Run anyway. Removing apps is not available on Windows yet.
+- **Windows:** installs to `%LOCALAPPDATA%\Programs\Beautiful Disk` with a Start menu entry, for your user only. The `curl` command above also works from Git Bash. You can also download [`beautiful-disk-windows-x86_64.zip`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip) (or the `aarch64` zip for Windows on Arm), unzip it and run `beautifuldisk.exe`. The app is not signed yet, so SmartScreen may stop a downloaded copy the first time: click More info, then Run anyway. The PowerShell command skips this. Removing apps is not available on Windows yet.
 
 ## FAQ
 
