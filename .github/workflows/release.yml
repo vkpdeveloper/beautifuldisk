@@ -101,10 +101,86 @@ jobs:
           name: windows-${{ matrix.arch }}
           path: beautiful-disk-windows-${{ matrix.arch }}.zip
 
+  # Beautiful-Disk-Setup.exe, from the exes in both zips. Inno Setup comes
+  # with GitHub's Windows runners.
+  windows-installer:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-*
+          path: dist
+      - run: |
+          foreach ($arch in 'x86_64', 'aarch64') {
+            Expand-Archive dist/windows-$arch/beautiful-disk-windows-$arch.zip dist/$arch
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /DVersion=$version installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Beautiful-Disk-Setup.exe
+
+  # The setup as people run it, on both processors: installing, installing
+  # over a running copy, and uninstalling.
+  windows-installer-test:
+    needs: windows-installer
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            machine: 0x8664
+          - runner: windows-11-arm
+            machine: 0xAA64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+      - run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Beautiful Disk"
+          $exe = "$dir\beautifuldisk.exe"
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Beautiful Disk.lnk'
+          function Install {
+            $setup = Start-Process -Wait -PassThru .\Beautiful-Disk-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log'
+            if ($setup.ExitCode) { Get-Content setup.log; throw "Setup exited with $($setup.ExitCode)." }
+            if (-not (Test-Path $exe)) { throw "No $exe" }
+            if (-not (Test-Path $lnk)) { throw "No $lnk" }
+          }
+
+          Install
+          # The exe for this processor, read from its PE header.
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 4)
+          if ($machine -ne ${{ matrix.machine }}) { throw ('Installed the exe for machine 0x{0:X}.' -f $machine) }
+
+          Start-Process $exe
+          Start-Sleep -Seconds 15
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+          Install
+          Start-Process $exe
+          Start-Sleep -Seconds 10
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running after the update.' }
+
+          Start-Process -Wait "$dir\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # The uninstaller finishes from a copy of itself in the temp folder.
+          foreach ($i in 1..30) { if (-not (Test-Path $exe)) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw "Uninstalling left $exe" }
+          if (Test-Path $lnk) { throw "Uninstalling left $lnk" }
+          if (Get-Process beautifuldisk -ErrorAction SilentlyContinue) { throw 'Uninstalling left Beautiful Disk running.' }
+
   # Runs on every push too, so the DMG, signing and checks are tried before
   # they matter. Only the last step depends on publishing.
   release:
-    needs: [check, mac, linux, windows]
+    needs: [check, mac, linux, windows, windows-installer-test]
     runs-on: macos-15
     permissions:
       contents: write
@@ -197,5 +273,5 @@ jobs:
           # The README links the launch video from the latest release.
           gh release download --pattern beautiful-disk-launch.mp4 --dir dist || true
           gh release create "$TAG" dist/feed/Beautiful-Disk.dmg dist/feed/appcast.xml \
-            dist/linux/*.tar.gz dist/windows-*/*.zip $(ls dist/beautiful-disk-launch.mp4 2>/dev/null) \
+            dist/linux/*.tar.gz dist/windows-*/*.zip dist/windows-installer/Beautiful-Disk-Setup.exe $(ls dist/beautiful-disk-launch.mp4 2>/dev/null) \
             --target "$GITHUB_SHA" --title "Beautiful Disk ${TAG#v}" --generate-notes
