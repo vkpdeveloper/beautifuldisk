@@ -1,0 +1,65 @@
+name: Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x86_64
+          - target: aarch64-pc-windows-msvc
+            arch: aarch64
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # The checks and tests run natively, so only on x86_64.
+      - if: matrix.arch == 'x86_64'
+        run: cargo fmt --check
+      - if: matrix.arch == 'x86_64'
+        run: cargo clippy --all-targets
+      - if: matrix.arch == 'x86_64'
+        run: cargo test
+
+      - run: cargo build --release --target ${{ matrix.target }}
+      # The exe sits at the root of the zip, where the updater looks for it.
+      - run: Compress-Archive -Path target/${{ matrix.target }}/release/beautifuldisk.exe -DestinationPath beautiful-disk-windows-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beautiful-disk-windows-${{ matrix.arch }}
+          path: beautiful-disk-windows-${{ matrix.arch }}.zip
+
+      # A look at the first window. The runner has no GPU, so this may fail
+      # without failing the build.
+      - name: Screenshot
+        if: matrix.arch == 'x86_64'
+        continue-on-error: true
+        run: |
+          Start-Process target/${{ matrix.target }}/release/beautifuldisk.exe
+          Start-Sleep -Seconds 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $image.Save("$PWD\screenshot.png")
+          Get-Process beautifuldisk | Stop-Process
+      - if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: screenshot.png
+          if-no-files-found: ignore
