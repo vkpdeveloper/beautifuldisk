@@ -4,11 +4,12 @@
 
 <h1 align="center">Beautiful Disk</h1>
 
-<p align="center"><b>A free, open source disk space analyzer and cleaner for macOS and Linux.</b><br>See what fills your disk, then clear what your developer tools left behind.</p>
+<p align="center"><b>A free, open source disk space analyzer and cleaner for macOS, Windows and Linux.</b><br>See what fills your disk, then clear what your developer tools left behind.</p>
 
 <p align="center">
   <a href="https://www.beautifuldisk.com">Website</a> ·
   <a href="https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg">Download for Mac</a> ·
+  <a href="https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip">Download for Windows</a> ·
   <a href="#install">Install on Linux</a> ·
   <a href="https://github.com/vkpdeveloper/beautifuldisk/releases">Releases</a>
 </p>
@@ -49,10 +50,17 @@ Beautiful Disk is a native desktop app, written in Rust, that scans your whole d
 curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh
 ```
 
-Works on Macs with Apple silicon or Intel (macOS 13 or later) and on x86_64 Linux, then opens the app. Run it again to update.
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.ps1 | iex
+```
+
+Works on Macs with Apple silicon or Intel (macOS 13 or later), x86_64 Linux and 64-bit Windows (x64 or Arm), then opens the app. Run it again to update.
 
 - **macOS:** installs `Beautiful Disk.app` in `/Applications`. You can also download [`Beautiful-Disk.dmg`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg) and drag the app to Applications. The app is not notarized yet, so a copy from the DMG is stopped the first time: go to System Settings, Privacy & Security, and click Open Anyway. The Terminal command skips this.
 - **Linux:** installs to `~/.local/bin` with an app menu entry. Needs X11 or Wayland and Vulkan drivers.
+- **Windows:** installs to `%LOCALAPPDATA%\Programs\Beautiful Disk` with a Start menu entry, for your user only. The `curl` command above also works from Git Bash. You can also download [`beautiful-disk-windows-x86_64.zip`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip) (or the `aarch64` zip for Windows on Arm), unzip it and run `beautifuldisk.exe`. The app is not signed yet, so SmartScreen may stop a downloaded copy the first time: click More info, then Run anyway. The PowerShell command skips this. Removing apps is not available on Windows yet.
 
 ## FAQ
 
@@ -84,7 +92,7 @@ Yes. No account, no trial and no paid tier. The full source code is in this repo
 
 Release builds send anonymous usage data to [PostHog](https://posthog.com), so we can see how many people use the app and which parts they use. You can turn it off in Settings with "Share anonymous usage data".
 
-- **What is sent:** a random ID made on first launch, the app version, macOS or Linux version, CPU type, Mac model (like `Mac15,6`) or Linux distribution, and disk size. Then events: the app opening, scans (how long, how full the disk is, and whether it was a timed rescan in the background), what was cleared (the names from the app's own list, like "node_modules" or "iOS simulators", with sizes), how many duplicates and screenshots went to the Trash, your settings, and crash reports.
+- **What is sent:** a random ID made on first launch, the app version, macOS, Windows or Linux version, CPU type, Mac model (like `Mac15,6`) or Linux distribution, and disk size. Then events: the app opening, scans (how long, how full the disk is, and whether it was a timed rescan in the background), what was cleared (the names from the app's own list, like "node_modules" or "iOS simulators", with sizes), how many duplicates and screenshots went to the Trash, your settings, and crash reports.
 - **What is never sent:** file or folder paths and names, project names, your user or computer name, email, Docker image names or the apps you remove. IP addresses are not stored, and crash reports replace your home folder with `~`.
 - **Feedback and problem reports** send only the score you pick and what you type, even with usage data off. After your first clear, the app asks once for a score; "Not now" puts it away for good.
 
@@ -98,6 +106,7 @@ cargo run --release -- --demo  # sample data, deletes nothing
 rustup target add aarch64-apple-darwin x86_64-apple-darwin  # once, for bundle.sh
 ./bundle.sh --dmg              # Beautiful Disk.app and the DMG (Apple silicon and Intel) in target/release
 ./bundle-linux.sh              # on Linux: the release tarball in target/release
+cargo build --release          # on Windows: target\release\beautifuldisk.exe, with its icon
 ```
 
 The website is a Next.js app in [`web/`](web): `bun install`, then `bun run dev`.

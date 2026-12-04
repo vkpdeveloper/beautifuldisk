@@ -5,14 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
-use crate::bulk::{Dir, Kind};
+use crate::bulk::{self, Dir, Kind};
 use crate::disk::{Category, Progress, Report, roots};
 use crate::fsevents;
 
@@ -27,7 +25,7 @@ const BUILD_OUTPUT: u8 = 2;
 const LARGEST_MIN: u64 = 1_000_000;
 
 fn tags_for(name: &OsStr) -> u8 {
-    match name.as_bytes() {
+    match name.as_encoded_bytes() {
         b"CoreSimulator" => SIMULATORS,
         b"DerivedData" => BUILD_OUTPUT,
         _ => 0,
@@ -198,7 +196,7 @@ impl<'a> Walk<'a> {
                 tags: at.tags | tags_for(&name),
                 dev: at.dev,
             };
-            let name = name.into_vec().into_boxed_slice();
+            let name = name.into_encoded_bytes().into_boxed_slice();
             scope.spawn(move |scope| self.dir(scope, child, name, handle, place));
         }
     }
@@ -219,13 +217,13 @@ impl Tree {
                 let Ok(md) = fs::metadata(&root) else {
                     continue;
                 };
-                let name = root.as_os_str().as_bytes().into();
+                let name = root.as_os_str().as_encoded_bytes().into();
                 let place = Place {
                     parent: NONE,
                     group: NONE,
                     category,
                     tags: 0,
-                    dev: md.dev(),
+                    dev: bulk::device(&md),
                 };
                 scope.spawn(move |scope| walk.dir(scope, root, name, None, place));
             }
@@ -308,7 +306,7 @@ impl Tree {
                     continue;
                 };
                 let at = Place {
-                    dev: md.dev(),
+                    dev: bulk::device(&md),
                     ..at
                 };
                 let listing = list(&handle, at.dev);
@@ -327,8 +325,11 @@ impl Tree {
                     .filter(|&&c| nodes[c as usize].alive)
                     .map(|&c| (&*nodes[c as usize].name, c))
                     .collect();
-                let listed: HashSet<&[u8]> =
-                    listing.subdirs.iter().map(|(n, _)| n.as_bytes()).collect();
+                let listed: HashSet<&[u8]> = listing
+                    .subdirs
+                    .iter()
+                    .map(|(n, _)| n.as_encoded_bytes())
+                    .collect();
                 let gone: Vec<u32> = existing
                     .iter()
                     .filter(|(name, _)| recursive || !listed.contains(*name))
@@ -337,7 +338,9 @@ impl Tree {
                 let new: Vec<_> = listing
                     .subdirs
                     .into_iter()
-                    .filter(|(name, _)| recursive || !existing.contains_key(name.as_bytes()))
+                    .filter(|(name, _)| {
+                        recursive || !existing.contains_key(name.as_encoded_bytes())
+                    })
                     .collect();
                 for child in gone {
                     kill(&mut nodes, &children, child, false);
@@ -352,11 +355,11 @@ impl Tree {
     /// The deepest known folder on `path`, and whether it is `path` itself.
     fn find(&self, roots: &[u32], children: &Children, path: &Path) -> Option<(u32, bool)> {
         let (mut index, rest) = roots.iter().find_map(|&r| {
-            let root = Path::new(OsStr::from_bytes(&self.nodes[r as usize].name));
+            let root = Path::new(os(&self.nodes[r as usize].name));
             path.strip_prefix(root).ok().map(|rest| (r, rest))
         })?;
         for part in rest.components() {
-            let name = part.as_os_str().as_bytes();
+            let name = part.as_os_str().as_encoded_bytes();
             let child = children
                 .of(index)
                 .iter()
@@ -469,7 +472,7 @@ impl Index<'_> {
             .of(index)
             .iter()
             .map(|&c| {
-                let name = OsStr::from_bytes(&self.tree.nodes[c as usize].name);
+                let name = os(&self.tree.nodes[c as usize].name);
                 (path.join(name), self.size[c as usize])
             })
             .collect()
@@ -512,11 +515,24 @@ impl Index<'_> {
     }
 }
 
+/// A name as the tree keeps it, from `OsStr::as_encoded_bytes`.
+#[cfg(unix)]
+fn os(name: &[u8]) -> &OsStr {
+    std::os::unix::ffi::OsStrExt::from_bytes(name)
+}
+
+/// Windows names are UTF-16. Valid ones encode to UTF-8; the rare name
+/// with a lone surrogate can't be found again by path, so it is skipped.
+#[cfg(windows)]
+fn os(name: &[u8]) -> &OsStr {
+    OsStr::new(std::str::from_utf8(name).unwrap_or_default())
+}
+
 fn path_of(nodes: &[Node], mut index: u32) -> PathBuf {
     let mut parts = Vec::new();
     while index != NONE {
         let node = &nodes[index as usize];
-        parts.push(OsStr::from_bytes(&node.name));
+        parts.push(os(&node.name));
         index = node.parent;
     }
     parts.iter().rev().collect()
@@ -582,6 +598,8 @@ const MAGIC: &[u8; 8] = b"BDSKTRE2";
 fn cache_path(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk/tree.bin")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Local\beautifuldisk\tree.bin")
     } else {
         home.join(".cache/beautifuldisk/tree.bin")
     }

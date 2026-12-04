@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -15,12 +14,17 @@ use serde_json::{Map, Value, json};
 use crate::clutter::run_for;
 
 /// Apps opened from Finder don't get the shell's PATH.
-const BINS: [&str; 4] = [
+const BINS: &[&str] = &[
     "/usr/bin/docker",
     "/usr/local/bin/docker",
     "/opt/homebrew/bin/docker",
     "/Applications/Docker.app/Contents/Resources/bin/docker",
+    r"C:\Program Files\Docker\Docker\resources\bin\docker.exe",
 ];
+
+/// Docker Desktop, which keeps its engine settings in ~/.docker and starts
+/// and restarts from its CLI. Linux runs Docker as a system service.
+const DESKTOP: bool = cfg!(any(target_os = "macos", windows));
 
 /// Reads and empties container logs.
 const HELPER: &str = "alpine:3";
@@ -31,7 +35,7 @@ const MAX_SIZE: &str = "10m";
 const MAX_FILE: &str = "3";
 
 pub fn find() -> Option<PathBuf> {
-    BINS.into_iter().map(PathBuf::from).find(|p| p.exists())
+    BINS.iter().map(PathBuf::from).find(|p| p.exists())
 }
 
 /// Whether the daemon the CLI at `bin` uses is on this machine. Through a
@@ -160,7 +164,10 @@ struct Container {
 }
 
 fn docker(bin: &Path, args: &[&str], limit: u64) -> Option<String> {
-    run_for(Command::new(bin).args(args), Duration::from_secs(limit))
+    run_for(
+        crate::clutter::command(bin).args(args),
+        Duration::from_secs(limit),
+    )
 }
 
 /// Everything Docker holds that can go. Blocks: the first read pulls the
@@ -559,7 +566,7 @@ pub fn clear(bin: &Path, chosen: &Chosen) -> bool {
 
 /// Docker's settings file.
 fn settings() -> PathBuf {
-    if cfg!(target_os = "macos") {
+    if DESKTOP {
         crate::disk::home().join(".docker/daemon.json")
     } else {
         PathBuf::from("/etc/docker/daemon.json")
@@ -604,7 +611,7 @@ pub fn keep_logs_small(bin: &Path) -> bool {
     let Some(new) = with_limit(&text) else {
         return false;
     };
-    let wrote = if cfg!(target_os = "macos") {
+    let wrote = if DESKTOP {
         // Docker Desktop keeps its engine settings here and applies them on
         // restart.
         path.parent()
@@ -612,7 +619,7 @@ pub fn keep_logs_small(bin: &Path) -> bool {
             && std::fs::write(&path, format!("{new}\n")).is_ok()
             && docker(bin, &["desktop", "restart"], 180).is_some()
     } else {
-        Command::new("/usr/bin/pkexec")
+        crate::clutter::command("/usr/bin/pkexec")
             .args([
                 "/bin/sh",
                 "-c",
@@ -629,12 +636,13 @@ pub fn keep_logs_small(bin: &Path) -> bool {
 /// Starts Docker Desktop. Linux runs Docker as a system service, which
 /// starts with the computer.
 pub fn start(bin: &Path) -> bool {
-    if cfg!(target_os = "macos") {
+    if DESKTOP {
         let started = docker(bin, &["desktop", "start"], 180).is_some()
-            || Command::new("/usr/bin/open")
-                .args(["-a", "Docker"])
-                .status()
-                .is_ok_and(|s| s.success());
+            || cfg!(target_os = "macos")
+                && crate::clutter::command("/usr/bin/open")
+                    .args(["-a", "Docker"])
+                    .status()
+                    .is_ok_and(|s| s.success());
         started && wait_ready(bin)
     } else {
         false

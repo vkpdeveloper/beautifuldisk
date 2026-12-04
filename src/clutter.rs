@@ -3,7 +3,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -22,6 +21,7 @@ mod sites;
 
 use crate::access;
 use crate::analytics;
+use crate::bulk;
 use crate::disk::{self, Category, Progress};
 use crate::history;
 use crate::icons::{self, Logo, Source};
@@ -89,6 +89,10 @@ enum How {
     Tool(PathBuf, Vec<OsString>, Vec<PathBuf>),
     /// Lines that each go their own way, picked one by one.
     Each(Vec<Step>),
+    /// Windows: empties the Recycle Bin on every drive, freeing about this
+    /// many bytes. It lives outside home, so the guard can't reach it.
+    #[cfg(windows)]
+    RecycleBin(u64),
     /// Sample data for `--demo`.
     Demo,
 }
@@ -246,6 +250,13 @@ impl Item {
                 .iter()
                 .map(|s| one(s.what.clone(), s.how.clone(), s.bytes, s.paths.clone()))
                 .collect(),
+            #[cfg(windows)]
+            How::RecycleBin(bytes) => vec![one(
+                "Recycle Bin".into(),
+                "Emptied on every drive".into(),
+                *bytes,
+                Vec::new(),
+            )],
             How::Demo => vec![one(
                 format!("~/demo/{}", self.name),
                 "Sample data, nothing is deleted".into(),
@@ -310,6 +321,7 @@ const fn spec(
 const KEEP_INSIDE: &[(&str, &str)] = &[
     ("Library/Caches/pnpm", "dlx"),
     (".cache/pnpm", "dlx"),
+    ("AppData/Local/pnpm-cache", "dlx"),
     (".oh-my-zsh/cache", "completions"),
 ];
 
@@ -401,6 +413,8 @@ const CACHES: &[Spec] = &[
             ".local/share/pnpm/store",
             "Library/Caches/pnpm",
             ".cache/pnpm",
+            "AppData/Local/pnpm/store",
+            "AppData/Local/pnpm-cache",
         ],
         45.0,
         Source::Logo(Logo::Pnpm),
@@ -418,7 +432,14 @@ const CACHES: &[Spec] = &[
         "npm cache",
         AGAIN,
         // Not ~/.npm/_npx: running npx commands load their packages from it.
-        &[".npm/_cacache", ".npm/_logs", ".npm/_prebuilds"],
+        &[
+            ".npm/_cacache",
+            ".npm/_logs",
+            ".npm/_prebuilds",
+            "AppData/Local/npm-cache/_cacache",
+            "AppData/Local/npm-cache/_logs",
+            "AppData/Local/npm-cache/_prebuilds",
+        ],
         25.0,
         Source::Logo(Logo::Npm),
         Pick::Dev,
@@ -426,7 +447,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Yarn cache",
         AGAIN,
-        &["Library/Caches/Yarn", ".cache/yarn"],
+        &[
+            "Library/Caches/Yarn",
+            ".cache/yarn",
+            "AppData/Local/Yarn/Cache",
+        ],
         200.0,
         Source::Logo(Logo::Yarn),
         Pick::Dev,
@@ -440,6 +465,8 @@ const CACHES: &[Spec] = &[
             ".cache/go-build",
             "Library/Caches/golangci-lint",
             ".cache/golangci-lint",
+            "AppData/Local/go-build",
+            "AppData/Local/golangci-lint",
         ],
         190.0,
         Source::Logo(Logo::Go),
@@ -462,7 +489,11 @@ const CACHES: &[Spec] = &[
     spec(
         "pip cache",
         AGAIN,
-        &["Library/Caches/pip", ".cache/pip"],
+        &[
+            "Library/Caches/pip",
+            ".cache/pip",
+            "AppData/Local/pip/cache",
+        ],
         55.0,
         Source::Logo(Logo::Python),
         Pick::Dev,
@@ -492,7 +523,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Playwright browsers",
         "Reinstalled with playwright install.",
-        &["Library/Caches/ms-playwright", ".cache/ms-playwright"],
+        &[
+            "Library/Caches/ms-playwright",
+            ".cache/ms-playwright",
+            "AppData/Local/ms-playwright",
+        ],
         140.0,
         Source::File,
         Pick::Off,
@@ -528,7 +563,12 @@ const CACHES: &[Spec] = &[
     spec(
         "Firefox cache",
         AGAIN,
-        &["Library/Caches/Firefox", ".cache/mozilla"],
+        // Windows keeps only caches in the local profiles; your data roams.
+        &[
+            "Library/Caches/Firefox",
+            ".cache/mozilla",
+            "AppData/Local/Mozilla/Firefox/Profiles",
+        ],
         30.0,
         Source::App("org.mozilla.firefox", None),
         Pick::On,
@@ -552,7 +592,7 @@ const CACHES: &[Spec] = &[
     spec(
         "Deno cache",
         "Also holds what sites saved with Deno. Downloaded again when needed.",
-        &["Library/Caches/deno", ".cache/deno"],
+        &["Library/Caches/deno", ".cache/deno", "AppData/Local/deno"],
         170.0,
         Source::File,
         Pick::Off,
@@ -564,6 +604,7 @@ const CACHES: &[Spec] = &[
             "Library/Caches/composer",
             ".cache/composer",
             ".composer/cache",
+            "AppData/Local/Composer",
         ],
         240.0,
         Source::File,
@@ -572,7 +613,12 @@ const CACHES: &[Spec] = &[
     spec(
         "Dart and Flutter packages",
         AGAIN,
-        &[".pub-cache/hosted", ".pub-cache/git"],
+        &[
+            ".pub-cache/hosted",
+            ".pub-cache/git",
+            "AppData/Local/Pub/Cache/hosted",
+            "AppData/Local/Pub/Cache/git",
+        ],
         200.0,
         Source::File,
         Pick::Off,
@@ -594,6 +640,7 @@ const CACHES: &[Spec] = &[
             "Library/Caches/ccache",
             ".cache/sccache",
             "Library/Caches/Mozilla.sccache",
+            "AppData/Local/Mozilla/sccache",
         ],
         30.0,
         Source::File,
@@ -602,7 +649,12 @@ const CACHES: &[Spec] = &[
     spec(
         "node-gyp headers",
         AGAIN,
-        &[".cache/node-gyp", "Library/Caches/node-gyp", ".node-gyp"],
+        &[
+            ".cache/node-gyp",
+            "Library/Caches/node-gyp",
+            ".node-gyp",
+            "AppData/Local/node-gyp/Cache",
+        ],
         95.0,
         Source::Logo(Logo::Node),
         Pick::Dev,
@@ -614,6 +666,7 @@ const CACHES: &[Spec] = &[
             ".cache/Cypress",
             "Library/Caches/Cypress",
             ".cache/puppeteer",
+            "AppData/Local/Cypress/Cache",
         ],
         150.0,
         Source::File,
@@ -627,6 +680,8 @@ const CACHES: &[Spec] = &[
             "Library/Caches/electron",
             ".cache/electron-builder",
             "Library/Caches/electron-builder",
+            "AppData/Local/electron/Cache",
+            "AppData/Local/electron-builder/Cache",
         ],
         200.0,
         Source::File,
@@ -656,6 +711,8 @@ const CACHES: &[Spec] = &[
             "Library/Application Support/Code/CachedExtensionVSIXs",
             ".config/Code/CachedData",
             ".config/Code/CachedExtensionVSIXs",
+            "AppData/Roaming/Code/CachedData",
+            "AppData/Roaming/Code/CachedExtensionVSIXs",
         ],
         210.0,
         Source::App("com.microsoft.VSCode", None),
@@ -671,6 +728,9 @@ const CACHES: &[Spec] = &[
             "Library/Application Support/Zed/languages",
             "Library/Application Support/Zed/node",
             "Library/Application Support/Zed/copilot",
+            "AppData/Local/Zed/languages",
+            "AppData/Local/Zed/node",
+            "AppData/Local/Zed/copilot",
         ],
         230.0,
         Source::App("dev.zed.Zed", None),
@@ -700,6 +760,8 @@ const CACHES: &[Spec] = &[
             "Library/Caches/pypoetry/artifacts",
             ".cache/pypoetry/cache",
             ".cache/pypoetry/artifacts",
+            "AppData/Local/pypoetry/Cache/cache",
+            "AppData/Local/pypoetry/Cache/artifacts",
         ],
         230.0,
         Source::Logo(Logo::Python),
@@ -708,7 +770,11 @@ const CACHES: &[Spec] = &[
     spec(
         "TypeScript types",
         "Types your editor downloaded. Downloaded again when needed.",
-        &["Library/Caches/typescript", ".cache/typescript"],
+        &[
+            "Library/Caches/typescript",
+            ".cache/typescript",
+            "AppData/Local/Microsoft/TypeScript",
+        ],
         210.0,
         Source::File,
         Pick::Dev,
@@ -732,7 +798,7 @@ const CACHES: &[Spec] = &[
     spec(
         "NuGet packages",
         AGAIN,
-        &[".nuget/packages"],
+        &[".nuget/packages", "AppData/Local/NuGet/v3-cache"],
         265.0,
         Source::File,
         Pick::Off,
@@ -756,7 +822,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Scala and Coursier",
         AGAIN,
-        &["Library/Caches/Coursier", ".cache/coursier"],
+        &[
+            "Library/Caches/Coursier",
+            ".cache/coursier",
+            "AppData/Local/Coursier/cache",
+        ],
         5.0,
         Source::File,
         Pick::Dev,
@@ -807,7 +877,11 @@ const CACHES: &[Spec] = &[
     spec(
         "vcpkg cache",
         REBUILT,
-        &[".cache/vcpkg/archives", "Library/Caches/vcpkg"],
+        &[
+            ".cache/vcpkg/archives",
+            "Library/Caches/vcpkg",
+            "AppData/Local/vcpkg/archives",
+        ],
         200.0,
         Source::File,
         Pick::Dev,
@@ -832,7 +906,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Corepack downloads",
         AGAIN,
-        &[".cache/node/corepack", "Library/Caches/node/corepack"],
+        &[
+            ".cache/node/corepack",
+            "Library/Caches/node/corepack",
+            "AppData/Local/node/corepack",
+        ],
         100.0,
         Source::Logo(Logo::Node),
         Pick::Dev,
@@ -954,7 +1032,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Steam",
         items: &["Steam caches"],
-        processes: &["Steam.app/", "ubuntu12_32/steam", "steamwebhelper"],
+        processes: &[
+            "Steam.app/",
+            "ubuntu12_32/steam",
+            "steamwebhelper",
+            "steam.exe",
+        ],
     },
     OpenApp {
         name: "Messages",
@@ -964,7 +1047,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Chrome",
         items: &["Chrome cache", "Chrome AI models"],
-        processes: &["Google Chrome.app/", "/opt/google/chrome/", "/chromium"],
+        processes: &[
+            "Google Chrome.app/",
+            "/opt/google/chrome/",
+            "/chromium",
+            "chrome.exe",
+        ],
     },
     OpenApp {
         name: "Arc",
@@ -974,12 +1062,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Brave",
         items: &["Brave cache"],
-        processes: &["Brave Browser.app/", "/brave"],
+        processes: &["Brave Browser.app/", "/brave", "brave.exe"],
     },
     OpenApp {
         name: "Firefox",
         items: &["Firefox cache"],
-        processes: &["Firefox.app/", "/firefox"],
+        processes: &["Firefox.app/", "/firefox", "firefox.exe"],
     },
     OpenApp {
         name: "Safari",
@@ -999,12 +1087,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Zed",
         items: &["Zed downloads"],
-        processes: &["Zed.app/", "zed-editor"],
+        processes: &["Zed.app/", "zed-editor", "zed.exe"],
     },
     OpenApp {
         name: "Neovim",
         items: &["Neovim plugins"],
-        processes: &["nvim"],
+        processes: &["nvim", "nvim.exe"],
     },
     OpenApp {
         name: "VS Code",
@@ -1013,18 +1101,32 @@ const OPEN_APPS: &[OpenApp] = &[
             "Visual Studio Code.app/",
             "/usr/share/code/",
             "/opt/visual-studio-code/",
+            "code.exe",
         ],
     },
 ];
 
 impl OpenApp {
+    #[cfg(unix)]
     fn open(&self) -> bool {
-        self.processes.iter().any(|p| {
-            Command::new("/usr/bin/pgrep")
-                .args(["-f", p])
-                .output()
-                .is_ok_and(|o| o.status.success())
-        })
+        self.processes
+            .iter()
+            .filter(|p| !p.ends_with(".exe"))
+            .any(|p| {
+                command("/usr/bin/pgrep")
+                    .args(["-f", p])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+
+    /// Windows: by the program's file name, like chrome.exe.
+    #[cfg(windows)]
+    fn open(&self) -> bool {
+        let running = crate::win::running_programs();
+        self.processes
+            .iter()
+            .any(|p| running.iter().any(|r| r.eq_ignore_ascii_case(p)))
     }
 }
 
@@ -1126,6 +1228,8 @@ pub(crate) const PROJECTS: &[&str] = &[
     "Repos",
     "Workspace",
     "Development",
+    // Visual Studio's default, source/repos.
+    "source",
 ];
 
 /// Folders the tree must cover for detection, beyond the category roots.
@@ -1182,13 +1286,39 @@ fn category_of(roots: &[(PathBuf, Category)], path: &Path) -> Category {
 
 /// Where the program `name` is installed: on PATH, or where installers
 /// usually put it, since an app opened from the Dock has a short PATH.
+#[cfg(unix)]
 fn program(home: &Path, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .chain([".local/bin", ".cargo/bin"].map(|dir| home.join(dir)))
         .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
         .map(|dir| dir.join(name))
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// Windows: `name.exe` on PATH or in the user's tool folders.
+#[cfg(windows)]
+fn program(home: &Path, name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([".local/bin", ".cargo/bin"].map(|dir| home.join(dir)))
+        .map(|dir| dir.join(format!("{name}.exe")))
+        .find(|p| p.is_file())
+}
+
+/// A command that runs without a console window. Windows opens one for
+/// every console program a windowed app starts, flashing on screen.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -1257,7 +1387,11 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     // uv locks its cache while it works and says never to change it by hand,
     // so uv clears it, keeping what projects still use. Without uv nothing
     // can be using it.
-    let uv_cache = home.join(".cache/uv");
+    let uv_cache = home.join(if cfg!(windows) {
+        "AppData/Local/uv/cache"
+    } else {
+        ".cache/uv"
+    });
     claimed.push(uv_cache.clone());
     let bytes = index.size(&uv_cache);
     found.push(Found {
@@ -1275,15 +1409,20 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         },
     });
 
-    // Everything else in the user cache folder, minus what the specs above cover.
+    // Everything else in the user cache folder, minus what the specs above
+    // cover. Windows has no such folder: apps mix caches with their data.
     let caches = home.join(if cfg!(target_os = "macos") {
         "Library/Caches"
     } else {
         ".cache"
     });
+    let subdirs = if cfg!(windows) {
+        Vec::new()
+    } else {
+        index.subdirs(&caches)
+    };
     // One folder each, so any can be left out when clearing.
-    let rest: Vec<_> = index
-        .subdirs(&caches)
+    let rest: Vec<_> = subdirs
         .into_iter()
         .filter(|(child, _)| {
             !claimed.iter().any(|c| c.starts_with(child))
@@ -1303,6 +1442,9 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         bytes: rest.iter().map(|(_, b)| b).sum(),
         how: How::Contents(rest, Vec::new()),
     });
+
+    #[cfg(windows)]
+    found.push(recycle_bin(index, &roots));
 
     // Logs and window state, only once nothing has touched them in a while.
     // Codex keeps its own history in its logs.
@@ -1340,7 +1482,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         how: How::Old(vec![(windows, 30 * DAY, bytes)], Vec::new()),
     });
 
-    found.extend(darwin_caches());
+    found.extend(temp_caches());
 
     let projects: Vec<PathBuf> = PROJECTS.iter().map(|p| home.join(p)).collect();
 
@@ -1644,7 +1786,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     });
 
     let installers = if access::allowed(access::Folder::Downloads) {
-        installers(&home.join("Downloads"))
+        installers(&disk::user_folder(home, "Downloads"))
     } else {
         Vec::new()
     };
@@ -1699,8 +1841,8 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// What apps leave in the user's temp and cache folders under /var/folders:
 /// files nothing used for 3 days, and two caches that only grow, clang's
 /// compiled modules and Quick Look's thumbnails.
-fn darwin_caches() -> Vec<Found> {
-    let dirs = darwin_dirs();
+fn temp_caches() -> Vec<Found> {
+    let dirs = temp_dirs();
     let inside = |name: &str| -> Vec<PathBuf> {
         dirs.iter()
             .map(|d| d.join(name))
@@ -1729,7 +1871,12 @@ fn darwin_caches() -> Vec<Found> {
             hue: 10.0,
             icon: Source::File,
             icon_file: dirs.first().cloned(),
-            category: Category::System,
+            // Windows' temp folder is one of the scan's cache folders.
+            category: if cfg!(windows) {
+                Category::Caches
+            } else {
+                Category::System
+            },
             pick: Pick::On,
             bytes: temp.iter().map(|(_, _, b)| b).sum(),
             how: How::Old(temp, skip),
@@ -1943,7 +2090,7 @@ fn built_output(dir: &Path) -> bool {
         return false;
     }
     // Any tracked file inside means someone committed it.
-    let tracked = Command::new("git")
+    let tracked = command("git")
         .arg("-C")
         .arg(parent)
         .args(["ls-files", "--"])
@@ -2019,7 +2166,7 @@ fn in_use(worktree: &Path) -> bool {
     if recent {
         return true;
     }
-    let status = Command::new("git")
+    let status = command("git")
         .arg("-C")
         .arg(worktree)
         .args(["status", "--porcelain"])
@@ -2044,13 +2191,15 @@ fn installers(downloads: &Path) -> Vec<(PathBuf, u64)> {
                 ".deb",
                 ".rpm",
                 ".appimage",
+                ".msi",
+                ".msix",
             ]
             .iter()
             .any(|ext| name.ends_with(ext))
         })
         .filter_map(|e| {
             let md = e.metadata().ok()?;
-            md.is_file().then(|| (e.path(), md.blocks() * 512))
+            md.is_file().then(|| (e.path(), bulk::on_disk(&md)))
         })
         .collect()
 }
@@ -2168,12 +2317,12 @@ struct Guard {
 impl Guard {
     /// None when clearing would be unsafe: running as root, or no real home.
     fn new(home: &Path) -> Option<Guard> {
-        let uid = unsafe { libc::geteuid() };
-        if uid == 0 || !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
+        let uid = current_user()?;
+        if !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
             return None;
         }
         let mut roots = vec![home.to_path_buf()];
-        roots.extend(darwin_dirs());
+        roots.extend(temp_dirs());
         Some(Guard { roots, uid })
     }
 
@@ -2199,15 +2348,41 @@ impl Guard {
             }
         }
         let md = fs::symlink_metadata(path).ok()?;
-        (md.uid() == self.uid).then(|| md.dev())
+        (owner(&md) == self.uid).then(|| bulk::device(&md))
     }
+}
+
+/// Who clearing runs as, or None as root, where a wrong path could reach
+/// anything.
+#[cfg(unix)]
+fn current_user() -> Option<u32> {
+    let uid = unsafe { libc::geteuid() };
+    (uid != 0).then_some(uid)
+}
+
+#[cfg(unix)]
+fn owner(md: &fs::Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::uid(md)
+}
+
+/// Windows has no owner id to compare, so everything counts as the user's.
+/// The guard's roots and its refusal of links and junctions keep clearing
+/// inside their profile.
+#[cfg(windows)]
+fn current_user() -> Option<u32> {
+    Some(0)
+}
+
+#[cfg(windows)]
+fn owner(_md: &fs::Metadata) -> u32 {
+    0
 }
 
 /// The temp (T) and cache (C) folders macOS gives each user under
 /// /var/folders, resolved past the /var symlink. Only ones that look right
 /// and belong to the user, since clearing may delete inside them.
 #[cfg(target_os = "macos")]
-fn darwin_dirs() -> Vec<PathBuf> {
+fn temp_dirs() -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let uid = unsafe { libc::geteuid() };
     [
@@ -2225,15 +2400,26 @@ fn darwin_dirs() -> Vec<PathBuf> {
         let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
         let path = fs::canonicalize(std::ffi::OsStr::from_bytes(path.to_bytes())).ok()?;
         let named = path.file_name().is_some_and(|n| n == "T" || n == "C");
-        let owned = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+        let owned = fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_dir() && std::os::unix::fs::MetadataExt::uid(&m) == uid);
         (path.starts_with("/private/var/folders") && named && owned).then_some(path)
     })
     .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn darwin_dirs() -> Vec<PathBuf> {
+#[cfg(target_os = "linux")]
+fn temp_dirs() -> Vec<PathBuf> {
     Vec::new()
+}
+
+/// Windows: the user's temp folder, %LOCALAPPDATA%\Temp. Only inside home,
+/// since clearing may delete inside it.
+#[cfg(windows)]
+fn temp_dirs() -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    let home = disk::home();
+    let ok = temp.starts_with(&home) && temp != home && temp.is_dir();
+    if ok { vec![temp] } else { Vec::new() }
 }
 
 /// Everything a clearing worker needs.
@@ -2304,7 +2490,7 @@ fn finder_trash(path: &Path) -> bool {
         "end timeout",
         "end run",
     ];
-    let mut osascript = Command::new("/usr/bin/osascript");
+    let mut osascript = command("/usr/bin/osascript");
     for line in script {
         osascript.args(["-e", line]);
     }
@@ -2317,6 +2503,7 @@ fn finder_trash(path: &Path) -> bool {
 /// Whether an emulator has `avd` open. A running emulator writes its pid
 /// into hardware-qemu.ini.lock, but a crash leaves the file behind, so the
 /// pid must still be an emulator.
+#[cfg(unix)]
 fn emulator_running(avd: &Path) -> bool {
     let Ok(lock) = fs::read_to_string(avd.join("hardware-qemu.ini.lock")) else {
         return false;
@@ -2324,13 +2511,44 @@ fn emulator_running(avd: &Path) -> bool {
     let Ok(pid) = lock.trim_end_matches('\0').trim().parse::<u32>() else {
         return false;
     };
-    Command::new("ps")
+    command("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
         .is_ok_and(|o| {
             let name = String::from_utf8_lossy(&o.stdout);
             name.contains("qemu") || name.contains("emulator")
         })
+}
+
+/// Windows: the lock is there and an emulator runs. Which one holds it
+/// isn't worth asking, so with any running every locked device stays.
+#[cfg(windows)]
+fn emulator_running(avd: &Path) -> bool {
+    fs::symlink_metadata(avd.join("hardware-qemu.ini.lock")).is_ok()
+        && crate::win::running_programs()
+            .iter()
+            .any(|p| p.contains("qemu") || p.starts_with("emulator"))
+}
+
+/// What's in the Recycle Bin on the system drive, as scanned.
+#[cfg(windows)]
+fn recycle_bin(index: &Index, roots: &[(PathBuf, Category)]) -> Found {
+    let bin = roots
+        .iter()
+        .find(|(_, c)| *c == Category::Trash)
+        .map(|(p, _)| p.clone());
+    let bytes = bin.as_ref().map_or(0, |b| index.size(b));
+    Found {
+        name: "Recycle Bin".into(),
+        detail: "Things you already deleted.".into(),
+        hue: 0.0,
+        icon: Source::File,
+        icon_file: bin,
+        category: Category::Trash,
+        pick: Pick::On,
+        bytes,
+        how: How::RecycleBin(bytes),
+    }
 }
 
 fn run(how: &How, clear: &Clear) {
@@ -2387,7 +2605,7 @@ fn run(how: &How, clear: &Clear) {
                 }
                 progress.show(path);
                 // Without --force, git refuses worktrees with changes.
-                let removed = Command::new("git")
+                let removed = command("git")
                     .arg("-C")
                     .arg(path)
                     .args(["worktree", "remove"])
@@ -2400,7 +2618,7 @@ fn run(how: &How, clear: &Clear) {
             });
         }
         How::Simulators(devices) => {
-            let booted = Command::new("xcrun")
+            let booted = command("xcrun")
                 .args(["simctl", "list", "devices", "booted"])
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -2418,7 +2636,7 @@ fn run(how: &How, clear: &Clear) {
                     continue;
                 }
                 progress.show(path);
-                let deleted = Command::new("xcrun")
+                let deleted = command("xcrun")
                     .args(["simctl", "delete", udid])
                     .output()
                     .is_ok_and(|o| o.status.success());
@@ -2455,7 +2673,7 @@ fn run(how: &How, clear: &Clear) {
         }
         How::Run(docker, args, bytes) => {
             progress.show(docker);
-            let ok = Command::new(docker)
+            let ok = command(docker)
                 .args(*args)
                 .output()
                 .is_ok_and(|o| o.status.success());
@@ -2463,12 +2681,12 @@ fn run(how: &How, clear: &Clear) {
                 freed(*bytes);
             }
         }
-        How::System(command, dirs) => {
+        How::System(line, dirs) => {
             let size = || dirs.iter().map(|d| dir_size(d)).sum::<u64>();
             let before = size();
             progress.show(&dirs[0]);
-            let ran = Command::new(PKEXEC)
-                .args(*command)
+            let ran = command(PKEXEC)
+                .args(*line)
                 .output()
                 .is_ok_and(|o| o.status.success());
             if ran {
@@ -2479,7 +2697,7 @@ fn run(how: &How, clear: &Clear) {
             let size = || dirs.iter().map(|d| dir_size(d)).sum::<u64>();
             let before = size();
             progress.show(program);
-            let ran = Command::new(program)
+            let ran = command(program)
                 .args(args)
                 .output()
                 .is_ok_and(|o| o.status.success());
@@ -2505,7 +2723,7 @@ fn run(how: &How, clear: &Clear) {
                         if let Some(first) = step.paths.first() {
                             progress.show(first);
                         }
-                        let ran = Command::new(program)
+                        let ran = command(program)
                             .args(args)
                             .output()
                             .is_ok_and(|o| o.status.success());
@@ -2514,6 +2732,12 @@ fn run(how: &How, clear: &Clear) {
                         }
                     }
                 }
+            }
+        }
+        #[cfg(windows)]
+        How::RecycleBin(bytes) => {
+            if crate::win::empty_recycle_bin() {
+                freed(*bytes);
             }
         }
         How::Demo => {}
@@ -2582,7 +2806,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
         return 0;
     };
     if !md.is_dir() {
-        return md.blocks() * 512 / md.nlink().max(1);
+        return bulk::share(&md);
     }
     fs::read_dir(path).map_or(0, |entries| {
         entries.flatten().map(|e| dir_size(&e.path())).sum()
@@ -2596,7 +2820,7 @@ fn docker() -> Vec<Found> {
         return Vec::new();
     };
     let Some(out) = run_for(
-        Command::new(&docker).args(["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"]),
+        command(&docker).args(["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"]),
         Duration::from_secs(5),
     ) else {
         return Vec::new();
@@ -2687,8 +2911,8 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     let Ok(md) = fs::symlink_metadata(path) else {
         return;
     };
-    if md.dev() != dev
-        || md.uid() != clear.guard.uid
+    if bulk::device(&md) != dev
+        || owner(&md) != clear.guard.uid
         || path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().contains(E5RT))
@@ -2697,22 +2921,54 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     }
     if !md.is_dir() {
         clear.progress.show(path);
-        if fs::remove_file(path).is_ok() {
+        if remove_file(path, &md).is_ok() {
             // Same share-per-link counting as the scan.
-            (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+            (clear.freed)(bulk::share(&md));
         }
         return;
     }
     // Go's module cache is read-only; entries can't be removed until the
     // folder is writable again.
-    if md.mode() & 0o700 != 0o700 {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(md.mode() | 0o700));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = md.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+        }
     }
     if let Ok(entries) = fs::read_dir(path) {
         let children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         children.par_iter().for_each(|p| remove_all(p, dev, clear));
     }
     let _ = fs::remove_dir(path);
+}
+
+/// Deletes a file, symlink or, on Windows, a junction, never what it points
+/// to.
+#[cfg(unix)]
+fn remove_file(path: &Path, _md: &fs::Metadata) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Windows refuses to delete read-only files, which Go's module cache and
+/// git's objects are, so the flag comes off first. A junction or folder link
+/// is removed like an empty folder.
+#[cfg(windows)]
+fn remove_file(path: &Path, md: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const DIRECTORY: u32 = 0x10;
+    if md.file_attributes() & DIRECTORY != 0 {
+        return fs::remove_dir(path);
+    }
+    if md.permissions().readonly() {
+        let mut writable = md.permissions();
+        // Only the read-only attribute on Windows, not Unix's world-writable.
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        let _ = fs::set_permissions(path, writable);
+    }
+    fs::remove_file(path)
 }
 
 /// Deletes files under `dir` nothing has changed or read since `cutoff`, and
@@ -2742,8 +2998,8 @@ fn sweep_old(
             continue;
         };
         if skip.contains(&path)
-            || md.dev() != dev
-            || md.uid() != clear.guard.uid
+            || bulk::device(&md) != dev
+            || owner(&md) != clear.guard.uid
             || entry.file_name().to_string_lossy().contains(E5RT)
         {
             continue;
@@ -2757,8 +3013,8 @@ fn sweep_old(
             }
         } else if md.is_file() && unused_since(&md, cutoff) {
             clear.progress.show(&path);
-            if fs::remove_file(&path).is_ok() {
-                (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+            if remove_file(&path, &md).is_ok() {
+                (clear.freed)(bulk::share(&md));
             }
         }
     }
@@ -2785,9 +3041,7 @@ fn old_size_before(dir: &Path, cutoff: SystemTime, skip: &[PathBuf]) -> u64 {
         .filter(|p| !skip.contains(p))
         .map(|p| match fs::symlink_metadata(&p) {
             Ok(md) if md.is_dir() => old_size_before(&p, cutoff, skip),
-            Ok(md) if md.is_file() && unused_since(&md, cutoff) => {
-                md.blocks() * 512 / md.nlink().max(1)
-            }
+            Ok(md) if md.is_file() && unused_since(&md, cutoff) => bulk::share(&md),
             _ => 0,
         })
         .sum()
@@ -2945,11 +3199,33 @@ fn demo_clean(item: &Item, freed: &dyn Fn(u64)) {
     freed(item.left());
 }
 
+/// Opens a file or folder so a test can set its dates. Windows needs the
+/// right to write its attributes, and FILE_FLAG_BACKUP_SEMANTICS to open a
+/// folder at all.
+#[cfg(test)]
+fn for_dates(path: &Path) -> fs::File {
+    let mut options = fs::File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
 
+    #[cfg(unix)]
     #[test]
     fn long_output_does_not_stall_a_command() {
         // More than a pipe holds, which stalled the command until the limit.
@@ -2992,6 +3268,24 @@ mod tests {
         fs::remove_dir_all(avd.parent().unwrap()).unwrap();
     }
 
+    #[cfg(unix)]
+    fn link_dir(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A junction, which any user can make on Windows. Symlinks need
+    /// Developer Mode.
+    #[cfg(windows)]
+    fn link_dir(target: &Path, link: &Path) {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
     #[test]
     fn clearing_stays_inside_home() {
         let root = std::env::temp_dir().join(format!("bd-guard-{}", std::process::id()));
@@ -3003,8 +3297,8 @@ mod tests {
         fs::write(outside.join("keep"), "x").unwrap();
         // A link inside a cache, a cache folder that is a link, and a path
         // outside home: none may reach `outside`.
-        std::os::unix::fs::symlink(&outside, cache.join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, home.join("linked")).unwrap();
+        link_dir(&outside, &cache.join("link"));
+        link_dir(&outside, &home.join("linked"));
 
         let guard = Guard::new(&home).unwrap();
         let progress = Progress::default();
@@ -3152,8 +3446,9 @@ mod tests {
                 .set_modified(month_ago)
                 .set_accessed(SystemTime::now()),
         );
-        let old_dir = fs::File::open(logs.join("app/old")).unwrap();
-        old_dir.set_modified(month_ago).unwrap();
+        for_dates(&logs.join("app/old"))
+            .set_modified(month_ago)
+            .unwrap();
 
         let guard = Guard::new(&home).unwrap();
         let progress = Progress::default();

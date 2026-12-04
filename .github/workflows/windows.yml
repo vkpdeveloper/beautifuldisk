@@ -1,0 +1,92 @@
+name: Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+          # A real Arm machine, so the tests and the app run natively there too.
+          - arch: aarch64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_TERM_COLOR: always
+      ZIP: beautiful-disk-windows-${{ matrix.arch }}.zip
+      # Manual runs build the release zips, with analytics compiled in.
+      # Builds from pull requests send nothing.
+      POSTHOG_API_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.POSTHOG_API_KEY || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      # The same code on both, so the checks run once.
+      - if: matrix.arch == 'x86_64'
+        run: cargo fmt --check
+      - if: matrix.arch == 'x86_64'
+        run: cargo clippy --all-targets
+
+      # Before the tests, so a zip to try comes out even when a test fails.
+      - run: cargo build --release
+      # The exe sits at the root of the zip, where the updater looks for it.
+      - run: Compress-Archive -Path target/release/beautifuldisk.exe -DestinationPath $env:ZIP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beautiful-disk-windows-${{ matrix.arch }}
+          path: ${{ env.ZIP }}
+
+      # The way people install it: curl | sh from Git Bash, which hands over
+      # to install.ps1. Both come from this commit, with the zip just built.
+      - name: Install with install.sh
+        shell: bash
+        run: |
+          sed "s#/main/install.ps1#/${{ github.event.pull_request.head.sha || github.sha }}/install.ps1#" install.sh |
+            BEAUTIFULDISK_ZIP="$(cygpath -w "$PWD/$ZIP")" sh
+      - name: Check the install
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\Beautiful Disk\beautifuldisk.exe"
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Beautiful Disk.lnk'
+          if (-not (Test-Path $exe)) { throw "No $exe" }
+          if (-not (Test-Path $lnk)) { throw "No $lnk" }
+
+      - name: Check the app opened and stays open
+        run: |
+          Start-Sleep -Seconds 20
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+      # A look at the first window. The Arm runner may still show Windows'
+      # first-run screens over it.
+      - name: Screenshot
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $image.Save("$PWD\screenshot.png")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-${{ matrix.arch }}
+          path: screenshot.png
+          if-no-files-found: ignore
+
+      # Updating: install.ps1 the way PowerShell users run it, over a copy
+      # that may still be running.
+      - name: Install again with install.ps1
+        shell: powershell
+        run: |
+          $env:BEAUTIFULDISK_ZIP = "$PWD\$env:ZIP"
+          Get-Content install.ps1 -Raw | Invoke-Expression
+          Start-Sleep -Seconds 10
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+          Get-Process beautifuldisk | Stop-Process -Force
+
+      - run: cargo test

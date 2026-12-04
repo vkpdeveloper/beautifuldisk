@@ -155,6 +155,8 @@ fn path() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk/zoom")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Local\beautifuldisk\zoom")
     } else {
         home.join(".config/beautifuldisk/zoom")
     }

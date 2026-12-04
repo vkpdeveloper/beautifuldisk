@@ -5,7 +5,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use super::{DAY, Found, How, Pick, category_of, count, dir_size, run_for};
@@ -33,11 +32,13 @@ const CHROMIUM_CACHES: &[&str] = &[
 ];
 
 /// Whether the app with data in `dir` is running. A browser holds its lock
-/// in the folder above its profiles, as in google-chrome/Default.
+/// in the folder above its profiles, as in google-chrome/Default. On
+/// Windows that is `lockfile`, which Chromium deletes when it quits.
 pub(super) fn locked(dir: &Path) -> bool {
     dir.ancestors().take(3).any(|dir| {
         chromium_running(&dir.join("SingletonLock"))
             || fs::symlink_metadata(dir.join("code.lock")).is_ok()
+            || cfg!(windows) && fs::symlink_metadata(dir.join("lockfile")).is_ok()
     })
 }
 
@@ -45,6 +46,7 @@ pub(super) fn locked(dir: &Path) -> bool {
 /// is a link to "hostname-pid", and one left by a crash stays behind, as
 /// test browsers often do. One made under another hostname is stale too:
 /// a running app would have used this one.
+#[cfg(unix)]
 fn chromium_running(lock: &Path) -> bool {
     let Ok(target) = fs::read_link(lock) else {
         // A plain file, or none at all.
@@ -65,11 +67,19 @@ fn chromium_running(lock: &Path) -> bool {
         || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
+/// Windows Chromium makes no SingletonLock; see [`locked`].
+#[cfg(windows)]
+fn chromium_running(_lock: &Path) -> bool {
+    false
+}
+
 pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     let mut found = Vec::new();
     let mac = cfg!(target_os = "macos");
     let support = home.join(if mac {
         "Library/Application Support"
+    } else if cfg!(windows) {
+        "AppData/Roaming"
     } else {
         ".config"
     });
@@ -87,6 +97,12 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
                 .map(|c| c.join("Data/Library/Application Support"))
                 .filter(|s| fs::symlink_metadata(s).is_ok_and(|m| m.is_dir())),
         );
+    }
+    // Windows browsers keep profiles in AppData\Local, a level deeper, as in
+    // Google/Chrome/User Data/Default.
+    if cfg!(windows) {
+        let local = home.join("AppData/Local");
+        supports.extend(["Google", "Microsoft", "BraveSoftware"].map(|v| local.join(v)));
     }
     found.extend(electron(&supports, &support, category(&support)));
     found.extend(test_profiles(&support, category(&support)));
@@ -655,7 +671,7 @@ fn brew() -> Vec<Found> {
 /// which `brew autoremove` uninstalls. Unpicked: you may use one directly.
 fn unused_formulae(brew: &Path, prefix: &Path) -> Found {
     let out = run_for(
-        Command::new(brew).args(["autoremove", "--dry-run"]),
+        super::command(brew).args(["autoremove", "--dry-run"]),
         Duration::from_secs(20),
     )
     .unwrap_or_default();
@@ -731,6 +747,7 @@ fn old_kegs(prefix: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn finds_old_homebrew_versions() {
         let prefix = std::env::temp_dir().join(format!("bd-brew-{}", std::process::id()));

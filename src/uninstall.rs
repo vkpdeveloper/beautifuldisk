@@ -77,6 +77,9 @@ pub fn list(home: &Path, demo: bool) -> Vec<App> {
         demo_apps()
     } else if cfg!(target_os = "macos") {
         mac::list(home)
+    } else if cfg!(windows) {
+        // Not yet: Windows apps uninstall through their own uninstallers.
+        Vec::new()
     } else {
         linux::list(home)
     };

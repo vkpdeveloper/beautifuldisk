@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File as FsFile};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -18,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 
-use crate::{access, disk, tree};
+use crate::{access, bulk, disk, tree};
 
 /// Smaller copies are not worth a tile.
 const MIN_COPY: u64 = 1_000_000;
@@ -139,7 +138,7 @@ fn roots(home: &Path) -> Vec<PathBuf> {
     };
     names
         .iter()
-        .map(|n| home.join(n))
+        .map(|n| disk::user_folder(home, n))
         .filter(|p| access::scannable(home, p))
         .collect()
 }
@@ -179,7 +178,13 @@ fn dataless(md: &fs::Metadata) -> bool {
     md.st_flags() & SF_DATALESS != 0
 }
 
-#[cfg(not(target_os = "macos"))]
+/// OneDrive placeholders, the same way.
+#[cfg(windows)]
+fn dataless(md: &fs::Metadata) -> bool {
+    bulk::in_the_cloud(md)
+}
+
+#[cfg(target_os = "linux")]
 fn dataless(_md: &fs::Metadata) -> bool {
     false
 }
@@ -279,18 +284,20 @@ fn walk<'s>(
         }
         let file = File {
             path,
-            size: md.blocks() * 512,
+            size: bulk::on_disk(&md),
             modified: md.modified().unwrap_or(now),
         };
         let old = now.duration_since(file.modified).unwrap_or_default() > OLD;
         if old && is_screenshot(&file.path, &name) {
             shots.push(file.clone());
         }
-        if md.len() >= MIN_COPY {
+        if md.len() >= MIN_COPY
+            && let Some(id) = file_id(&file.path, &md)
+        {
             big.push(Seen {
                 file,
                 len: md.len(),
-                id: (md.dev(), md.ino()),
+                id,
                 root,
             });
         }
@@ -298,6 +305,18 @@ fn walk<'s>(
     let mut out = out.lock().unwrap();
     out.big.extend(big);
     out.shots.extend(shots);
+}
+
+/// Which file this is, the same for all its hard links.
+#[cfg(unix)]
+fn file_id(_path: &Path, md: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((md.dev(), md.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path, _md: &fs::Metadata) -> Option<(u64, u64)> {
+    crate::win::file_id(path)
 }
 
 fn hash_edges(path: &Path, len: u64) -> io::Result<[u8; 32]> {
@@ -598,15 +617,41 @@ pub fn trash(paths: Vec<PathBuf>) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// Moves trashed files back where they were, unless something new is there.
+#[cfg(unix)]
 pub fn put_back(moved: &[(PathBuf, PathBuf)]) {
     for (from, to) in moved {
         if fs::symlink_metadata(from).is_err() {
             let _ = fs::rename(to, from);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     for (_, to) in moved {
         let _ = fs::remove_file(linux::info_path(to));
+    }
+}
+
+/// The Recycle Bin doesn't say where it put a file, so trashed files are
+/// found again by where they came from, the latest one for each.
+#[cfg(windows)]
+pub fn put_back(moved: &[(PathBuf, PathBuf)]) {
+    let Ok(items) = trash::os_limited::list() else {
+        return;
+    };
+    let mut back: Vec<trash::TrashItem> = Vec::new();
+    for (from, _) in moved {
+        if fs::symlink_metadata(from).is_ok() {
+            continue;
+        }
+        let latest = items
+            .iter()
+            .filter(|item| item.original_path() == *from)
+            .max_by_key(|item| item.time_deleted);
+        if let Some(item) = latest {
+            back.push(item.clone());
+        }
+    }
+    if let Err(err) = trash::os_limited::restore_all(back) {
+        eprintln!("could not put files back: {err}");
     }
 }
 
@@ -621,14 +666,22 @@ fn trash_one(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(moved?.path()?.to_string()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn trash_one(path: &Path) -> Option<PathBuf> {
     linux::trash(path)
 }
 
+/// Into the Recycle Bin. Where it lands there is up to Windows, so the
+/// original path stands in for it.
+#[cfg(windows)]
+fn trash_one(path: &Path) -> Option<PathBuf> {
+    trash::delete(path).ok()?;
+    Some(path.to_path_buf())
+}
+
 /// The freedesktop.org Trash: the file goes in `files/`, and a note of where
 /// it came from in `info/`, so file managers can put it back too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
 

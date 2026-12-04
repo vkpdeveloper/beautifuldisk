@@ -1087,6 +1087,8 @@ impl Card {
             }
             Category::System => Some(if cfg!(target_os = "macos") {
                 "macOS, app data and files outside your folders.".into()
+            } else if cfg!(windows) {
+                "Windows, app data and files outside your folders.".into()
             } else {
                 "The system, app data and files outside your folders.".into()
             }),
@@ -1796,7 +1798,9 @@ impl Render for Card {
                         cx.notify();
                     }))
             }))
-            .child(
+            // Windows apps uninstall through their own uninstallers, which
+            // this doesn't run yet.
+            .children((!cfg!(windows)).then(|| {
                 Button::new("apps")
                     .ghost()
                     .small()
@@ -1806,8 +1810,8 @@ impl Render for Card {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_apps(cx);
                         cx.notify();
-                    })),
-            )
+                    }))
+            }))
             .child(
                 Button::new("rescan")
                     .ghost()

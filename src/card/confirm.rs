@@ -234,11 +234,11 @@ impl Card {
                             .font_weight(FontWeight::MEDIUM)
                             .child(format!("Clear {}?", gb(total))),
                     )
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child("These are deleted for good, not moved to the Trash."),
-                    ),
+                    .child(div().text_color(muted).child(concat!(
+                        "These are deleted for good, not moved to the ",
+                        trash!(),
+                        "."
+                    ))),
             )
             .child(
                 self.confirm_scroll

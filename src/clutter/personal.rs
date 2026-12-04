@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
@@ -35,8 +34,11 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
 
 /// Copies of a file can share their space on APFS, so chat media may free
 /// less than it seems to take.
-const AT_MOST: &str =
-    "Frees up to this much once the Trash is emptied, since copies can share space.";
+const AT_MOST: &str = concat!(
+    "Frees up to this much once the ",
+    trash!(),
+    " is emptied, since copies can share space."
+);
 
 pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     let mut found = vec![
@@ -85,7 +87,7 @@ fn trashed(what: String, paths: Vec<PathBuf>) -> Step {
         bytes: paths.iter().map(|p| dir_size(p)).sum(),
         paths,
         act: Act::Trash,
-        how: "Moved to the Trash".into(),
+        how: concat!("Moved to the ", trash!()).into(),
     }
 }
 
@@ -245,7 +247,7 @@ fn other_xcodes(roots: &[(PathBuf, Category)]) -> Found {
         })
         .collect();
     let active = run_for(
-        Command::new("/usr/bin/xcode-select").arg("-p"),
+        super::command("/usr/bin/xcode-select").arg("-p"),
         Duration::from_secs(5),
     )
     .and_then(|out| fs::canonicalize(out.trim()).ok());
@@ -424,7 +426,7 @@ fn backups(home: &Path, roots: &[(PathBuf, Category)]) -> Found {
     each(
         "iPhone and iPad backups",
         format!(
-            "{}. Gone for good once the Trash is emptied.",
+            concat!("{}. Gone for good once the ", trash!(), " is emptied."),
             count(steps.len(), "backup", "backups")
         ),
         (265.0, Source::App("com.apple.backup.launcher", None)),
@@ -451,7 +453,7 @@ fn backup_name(backup: &Path) -> String {
 /// A top-level value of a property list, XML or binary, as text.
 fn plist_value(plist: &Path, key: &str) -> Option<String> {
     let out = run_for(
-        Command::new("/usr/bin/plutil")
+        super::command("/usr/bin/plutil")
             .args(["-extract", key, "raw", "-o", "-"])
             .arg(plist),
         Duration::from_secs(5),
@@ -468,8 +470,7 @@ mod tests {
     /// Last written and read `by` ago.
     fn age(path: &Path, by: Duration) {
         let then = SystemTime::now() - by;
-        fs::File::open(path)
-            .unwrap()
+        crate::clutter::for_dates(path)
             .set_times(fs::FileTimes::new().set_modified(then).set_accessed(then))
             .unwrap();
     }

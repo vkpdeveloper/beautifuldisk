@@ -7,9 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -220,7 +218,7 @@ fn simulators(home: &Path, roots: &Roots) -> Vec<Found> {
     let mut found = Vec::new();
 
     let devices = run_for(
-        Command::new(&xcrun).args(["simctl", "list", "devices", "-j"]),
+        super::command(&xcrun).args(["simctl", "list", "devices", "-j"]),
         WAIT,
     )
     .map_or(Vec::new(), |json| devices(&json));
@@ -278,7 +276,7 @@ fn simulators(home: &Path, roots: &Roots) -> Vec<Found> {
         .as_secs()
         / DAY.as_secs();
     let runtimes = run_for(
-        Command::new(&xcrun).args(["simctl", "runtime", "list", "-j"]),
+        super::command(&xcrun).args(["simctl", "runtime", "list", "-j"]),
         WAIT,
     )
     .map_or(Vec::new(), |json| stale_runtimes(&json, today as i64))
@@ -539,7 +537,8 @@ fn old_packages(sdk: &Path, avds: &Path) -> Vec<(String, PathBuf)> {
         let Ok(parts) = image.strip_prefix(&images) else {
             continue;
         };
-        let name = parts.display().to_string().replace('/', ", ");
+        let name: Vec<_> = parts.iter().map(|part| part.to_string_lossy()).collect();
+        let name = name.join(", ");
         old.push((format!("System image {name}"), image));
     }
     old
@@ -570,7 +569,7 @@ fn rust(home: &Path, roots: &Roots) -> Option<Found> {
     let toolchains = env_path("RUSTUP_HOME")
         .unwrap_or_else(|| home.join(".rustup"))
         .join("toolchains");
-    let list = run_for(Command::new(&rustup).args(["toolchain", "list"]), WAIT)?;
+    let list = run_for(super::command(&rustup).args(["toolchain", "list"]), WAIT)?;
     let steps = unused_toolchains(&list)
         .into_iter()
         .map(|name| (name, toolchains.join(name)))
@@ -635,7 +634,7 @@ fn python(home: &Path, roots: &Roots) -> Option<Found> {
     }
 
     if let Some(uv) = program(home, "uv")
-        && let Some(dir) = run_for(Command::new(&uv).args(["python", "dir"]), WAIT)
+        && let Some(dir) = run_for(super::command(&uv).args(["python", "dir"]), WAIT)
     {
         let dir = PathBuf::from(dir.trim());
         let installed: Vec<String> = children(&dir).iter().map(|p| name_of(p)).collect();
@@ -1069,12 +1068,34 @@ fn file_path(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(OsString::from_vec(path)))
+    decoded_path(path)
+}
+
+#[cfg(unix)]
+fn decoded_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// Windows URIs spell a drive as /c:/Users/..., which loses its first slash
+/// and is shown as C:\Users\..., the way Windows writes it.
+#[cfg(windows)]
+fn decoded_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    let text = String::from_utf8(bytes).ok()?;
+    let path = match text.as_bytes() {
+        [b'/', drive, b':', ..] => format!("{}{}", drive.to_ascii_uppercase() as char, &text[2..]),
+        _ => text,
+    };
+    Some(PathBuf::from(path.replace('/', "\\")))
 }
 
 /// Whether `path` is on a disk that isn't plugged in, so the folder may
-/// come back: /Volumes/Disk on macOS, /media/you/Disk or /mnt/disk on Linux.
+/// come back: /Volumes/Disk on macOS, /media/you/Disk or /mnt/disk on Linux,
+/// a drive letter that isn't there on Windows.
 fn unplugged(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.ancestors().last().is_some_and(|drive| !drive.exists());
+    }
     [
         ("/Volumes", 1),
         ("/mnt", 1),
@@ -1104,7 +1125,7 @@ fn hugging_face(home: &Path, roots: &Roots) -> Vec<Found> {
         // Only huggingface_hub 1.x has prune. Asking takes a second, so
         // only when there is something to free.
         let has_prune =
-            || run_for(Command::new(&hf).args(["cache", "prune", "--help"]), WAIT).is_some();
+            || run_for(super::command(&hf).args(["cache", "prune", "--help"]), WAIT).is_some();
         if bytes > 0 && has_prune() {
             let mut args = ["cache", "prune", "--yes", "--cache-dir"]
                 .map(OsString::from)
@@ -1302,6 +1323,8 @@ mod tests {
         assert_eq!(unused_toolchains(rustup), ["nightly-aarch64-apple-darwin"]);
     }
 
+    // nvm runs only on macOS and Linux, and Windows can't name a file *.
+    #[cfg(unix)]
     #[test]
     fn follows_nvm_aliases_to_the_default_version() {
         let nvm = temp("nvm");
@@ -1323,6 +1346,21 @@ mod tests {
         assert_eq!(default("lts/gallium"), None);
         fs::remove_dir_all(&nvm).unwrap();
         assert_eq!(nvm_default(&nvm, &installed), None);
+    }
+
+    /// A file URI the way VS Code writes one, file:///c%3A/Users/... on Windows.
+    fn file_uri(path: &Path) -> String {
+        let path = path
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        match path.split_once(':') {
+            Some((drive, rest)) if cfg!(windows) => {
+                format!("file:///{}%3A{rest}", drive.to_ascii_lowercase())
+            }
+            _ => format!("file://{path}"),
+        }
     }
 
     #[test]
@@ -1354,18 +1392,25 @@ mod tests {
             fs::write(storage.join(hash).join("workspace.json"), json).unwrap();
         };
         let missing = root.join("old project");
-        let missing_uri = format!("file://{}", missing.display()).replace(' ', "%20");
-        saved("1", format!(r#"{{"folder":"file://{}"}}"#, root.display()));
+        let missing_uri = file_uri(&missing);
+        saved("1", format!(r#"{{"folder":"{}"}}"#, file_uri(&root)));
         saved("2", format!(r#"{{"folder":"{missing_uri}"}}"#));
         saved("3", format!(r#"{{"workspace":"{missing_uri}"}}"#));
         saved(
             "4",
             r#"{"folder":"vscode-remote://wsl+Ubuntu/home/me"}"#.into(),
         );
-        saved(
-            "5",
-            r#"{"folder":"file:///Volumes/Unplugged-bd-test/x"}"#.into(),
-        );
+        // A disk that isn't plugged in: a drive letter nothing uses on Windows.
+        let unplugged = if cfg!(windows) {
+            let drive = (b'D'..=b'Z')
+                .rev()
+                .find(|d| !Path::new(&format!("{}:\\", *d as char)).exists())
+                .unwrap();
+            format!("file:///{}%3A/x", drive.to_ascii_lowercase() as char)
+        } else {
+            "file:///Volumes/Unplugged-bd-test/x".into()
+        };
+        saved("5", format!(r#"{{"folder":"{unplugged}"}}"#));
 
         let steps = deleted_folders(std::slice::from_ref(&storage));
         fs::remove_dir_all(&root).unwrap();
@@ -1423,6 +1468,7 @@ mod tests {
         assert_eq!(stale[0].bytes, 7_000_000_000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn counts_what_hugging_face_prune_frees() {
         let hub = temp("hf");

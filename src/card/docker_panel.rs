@@ -364,17 +364,14 @@ impl Card {
             Some(State::Stopped) => h_flex()
                 .py_4()
                 .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(muted)
-                        .child(if cfg!(target_os = "macos") {
-                            "Docker isn't running. Start it to see what can go."
-                        } else {
-                            "Docker isn't running. Start its service to see what can go."
-                        }),
-                )
-                .children(cfg!(target_os = "macos").then(|| {
+                .child(div().flex_1().text_color(muted).child(
+                    if cfg!(any(target_os = "macos", windows)) {
+                        "Docker isn't running. Start it to see what can go."
+                    } else {
+                        "Docker isn't running. Start its service to see what can go."
+                    },
+                ))
+                .children(cfg!(any(target_os = "macos", windows)).then(|| {
                     Button::new("docker-start")
                         .small()
                         .label("Start Docker")
@@ -661,7 +658,7 @@ impl Card {
 
     fn ask_keep_logs_small(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = rgb(MUTED);
-        let (file, restart) = if cfg!(target_os = "macos") {
+        let (file, restart) = if cfg!(any(target_os = "macos", windows)) {
             (
                 "~/.docker/daemon.json",
                 "Running containers stop for a few seconds",
