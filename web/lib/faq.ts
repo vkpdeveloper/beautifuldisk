@@ -1,11 +1,11 @@
-import { INSTALL } from "./site";
+import { INSTALL, WINDOWS_INSTALL } from "./site";
 
 // Shown on the page and sent to search engines as FAQ data, so both always
 // say the same thing.
 export const FAQ = [
   {
     q: "What is Beautiful Disk?",
-    a: "Beautiful Disk is a free, open source app for macOS and Linux that shows what fills your disk and clears the clutter your developer tools leave behind. It scans the disk in seconds, draws it as one bar, and lays out everything that is safe to clear by size.",
+    a: "Beautiful Disk is a free, open source app for macOS, Windows and Linux that shows what fills your disk and clears the clutter your developer tools leave behind. It scans the disk in seconds, draws it as one bar, and lays out everything that is safe to clear by size.",
   },
   {
     q: "Is Beautiful Disk free?",
@@ -26,6 +26,10 @@ export const FAQ = [
   {
     q: "How do I install Beautiful Disk on Linux?",
     a: `Paste this in a terminal: ${INSTALL}. It installs to ~/.local/bin with an app menu entry. It needs x86_64 Linux with X11 or Wayland and Vulkan drivers.`,
+  },
+  {
+    q: "How do I install Beautiful Disk on Windows?",
+    a: `Download Beautiful-Disk-Setup.exe and run it. It installs for your user only, with no admin rights, in %LOCALAPPDATA%\\Programs\\Beautiful Disk, adds a Start menu entry, and updates itself. Remove it from Settings > Apps. The app is not signed yet, so SmartScreen may stop the installer the first time: click More info, then Run anyway. Or paste this in PowerShell, which skips that and opens the app: ${WINDOWS_INSTALL}. Run it again to update. It runs on 64-bit Windows 10 and 11, on x64 and Arm.`,
   },
   {
     q: "Why does macOS say it cannot open Beautiful Disk?",

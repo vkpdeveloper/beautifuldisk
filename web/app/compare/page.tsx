@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Install } from "@/components/install";
 import { JsonLd } from "@/components/json-ld";
-import { AppleLogo, LinuxLogo } from "@/components/logos";
+import { AppleLogo, LinuxLogo, WindowsLogo } from "@/components/logos";
 import { CHECKED, COMPARE_FAQ, OURS, RIVALS, ROWS, type Tool } from "@/lib/compare";
 import { NAME, SHARE_IMAGES, SITE_URL } from "@/lib/site";
 
@@ -99,6 +99,11 @@ export default function Compare() {
             <span className="whitespace-nowrap text-fg">
               <AppleLogo className="mb-1 mr-1 inline size-4" />
               macOS
+            </span>
+            ,{" "}
+            <span className="whitespace-nowrap text-fg">
+              <WindowsLogo className="mb-1 mr-1 inline size-3.5" />
+              Windows
             </span>{" "}
             and{" "}
             <span className="whitespace-nowrap text-fg">

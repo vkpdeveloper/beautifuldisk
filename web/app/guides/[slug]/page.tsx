@@ -152,7 +152,7 @@ export default async function GuidePage({ params }: PageProps<"/guides/[slug]">)
       </article>
 
       <aside className="mt-14 flex flex-col items-start justify-between gap-5 rounded-xl border border-line bg-bg p-6 sm:flex-row sm:items-center">
-        <p className="font-semibold">{NAME} finds all of this and clears it in one click. Free for Mac and Linux.</p>
+        <p className="font-semibold">{NAME} finds all of this and clears it in one click. Free for Mac, Windows and Linux.</p>
         <a
           href="/"
           data-tick
