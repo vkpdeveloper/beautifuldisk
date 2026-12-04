@@ -238,8 +238,9 @@ pub struct Card {
     /// Whether the next scan to finish reads Docker and the apps again in
     /// the background: the first one, and every Rescan.
     reload_panels: bool,
-    /// When the current scan started, for usage analytics.
-    scan_started: Instant,
+    /// When the current scan started, until it is reported to usage
+    /// analytics.
+    scan_started: Option<Instant>,
     /// Whether the current scan started with nobody looking: the timed
     /// rescan, or a launch hidden in the menu bar. Kept apart in usage
     /// analytics so they don't count as people using the app.
@@ -338,7 +339,7 @@ impl Card {
             settings_shown: false,
             last_scan: Instant::now(),
             focus: cx.focus_handle(),
-            scan_started: Instant::now(),
+            scan_started: None,
             scan_background: false,
         };
         if cfg!(not(target_os = "macos")) && !demo {
@@ -408,7 +409,7 @@ impl Card {
         self.progress = Arc::default();
         self.phase = Phase::Scanning;
         self.last_scan = Instant::now();
-        self.scan_started = Instant::now();
+        self.scan_started = Some(Instant::now());
         self.scan_background = false;
         self.report = Report::default();
         self.target = [0.0; 9];
@@ -440,6 +441,7 @@ impl Card {
                     .timer(Duration::from_millis(50))
                     .await;
                 let waiting = this.update(cx, |this, cx| {
+                    this.report_scan();
                     // Stops once the worker is done: the frame this asks for
                     // takes it from there. A hidden window draws none until
                     // shown, so waiting on the phase would spin all along.
@@ -456,6 +458,26 @@ impl Card {
             }
         })
         .detach();
+    }
+
+    /// Sends `scan_completed` once the worker is done, from a frame or from
+    /// [`Card::watch`]: a hidden window draws no frames until shown.
+    fn report_scan(&mut self) {
+        if self.phase != Phase::Scanning || !self.progress.is_done() {
+            return;
+        }
+        let Some(started) = self.scan_started.take() else {
+            return;
+        };
+        crate::analytics::capture(
+            "scan_completed",
+            crate::analytics::props! {
+                "duration_ms" => started.elapsed().as_millis() as u64,
+                "used_bytes" => self.volume.used,
+                "total_bytes" => self.volume.total,
+                "background" => std::mem::take(&mut self.scan_background),
+            },
+        );
     }
 
     fn clear(&mut self, chosen: Vec<clutter::Chosen>, cx: &mut Context<Self>) {
@@ -553,21 +575,13 @@ impl Card {
         if self.progress.is_done() {
             match self.phase {
                 Phase::Scanning => {
+                    self.report_scan();
                     self.report = self.progress.report();
                     let known: f64 = self.target.iter().sum();
                     let system = (self.volume.used as f64 - known).max(0.0);
                     self.target[Category::System as usize] = system;
                     self.progress.set_system(system as u64);
                     self.phase = Phase::Idle;
-                    crate::analytics::capture(
-                        "scan_completed",
-                        crate::analytics::props! {
-                            "duration_ms" => self.scan_started.elapsed().as_millis() as u64,
-                            "used_bytes" => self.volume.used,
-                            "total_bytes" => self.volume.total,
-                            "background" => std::mem::take(&mut self.scan_background),
-                        },
-                    );
                     // After the scan, so the reads don't compete with it.
                     if std::mem::take(&mut self.reload_panels) {
                         self.load_apps(cx);
