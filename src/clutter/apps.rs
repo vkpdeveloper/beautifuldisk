@@ -11,7 +11,10 @@ use crate::access;
 use crate::disk::Category;
 use crate::icons::{Logo, Source};
 
-/// Folder names Chromium and Electron rebuild on their own.
+/// Folder names Chromium and Electron rebuild on their own. Not Service
+/// Worker/ScriptCache: it holds extensions' code, and they break without it.
+/// Not Service Worker/CacheStorage either: sites keep what they need offline
+/// there.
 const CHROMIUM_CACHES: &[&str] = &[
     "Cache",
     "Code Cache",
@@ -25,8 +28,6 @@ const CHROMIUM_CACHES: &[&str] = &[
     "component_crx_cache",
     "extensions_crx_cache",
     "Crashpad/completed",
-    "Service Worker/CacheStorage",
-    "Service Worker/ScriptCache",
 ];
 
 /// Whether the app with data in `dir` is running. A browser holds its lock
@@ -71,8 +72,21 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
         ".config"
     });
     let category = |path: &Path| category_of(roots, path);
+    // Other apps' containers and Messages are readable only with Full
+    // Disk Access; without it, reading them would make macOS ask.
+    let full_disk = mac && access::full_disk(home);
 
-    found.extend(electron(&support, category(&support)));
+    // App Store apps, like Slack, keep their data in their container.
+    let mut supports = vec![support.clone()];
+    if full_disk {
+        supports.extend(
+            children(&home.join("Library/Containers"))
+                .into_iter()
+                .map(|c| c.join("Data/Library/Application Support"))
+                .filter(|s| fs::symlink_metadata(s).is_ok_and(|m| m.is_dir())),
+        );
+    }
+    found.extend(electron(&supports, &support, category(&support)));
     found.extend(test_profiles(&support, category(&support)));
     found.extend(agent_versions(home, roots));
 
@@ -180,9 +194,7 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
             bytes,
             how,
         });
-        // Other apps' containers and Messages are readable only with Full
-        // Disk Access; without it, reading them would make macOS ask.
-        if access::full_disk(home) {
+        if full_disk {
             found.extend(containers(home));
             let previews: Vec<PathBuf> = [
                 "Library/Messages/Caches/Previews/Attachments",
@@ -235,13 +247,14 @@ pub(super) fn children(dir: &Path) -> Vec<PathBuf> {
     })
 }
 
-/// Chromium caches inside every browser's and Electron app's data folder:
-/// the folder itself, like discord, or a profile up to two levels down, like
-/// google-chrome/Default or BraveSoftware/Brave-Browser/Default.
-fn electron(support: &Path, category: Category) -> Vec<Found> {
+/// Chromium caches inside every browser's and Electron app's data folder in
+/// any of `supports`: the folder itself, like discord, or a profile up to two
+/// levels down, like google-chrome/Default or BraveSoftware/Brave-Browser/Default.
+/// `support` is the user's own, whose icon the item shows.
+fn electron(supports: &[PathBuf], support: &Path, category: Category) -> Vec<Found> {
     let mut apps = Vec::new();
     let mut names = Vec::new();
-    for app in children(support) {
+    for app in supports.iter().flat_map(|s| children(s)) {
         let mut dirs = vec![app.clone()];
         for child in children(&app) {
             dirs.extend(children(&child));
@@ -273,8 +286,10 @@ fn electron(support: &Path, category: Category) -> Vec<Found> {
                 found = true;
             }
         }
-        if found && let Some(name) = app.file_name() {
-            names.push(name.to_string_lossy().into_owned());
+        // An app can have data in its container and outside it.
+        let name = app.file_name().map(|n| n.to_string_lossy().into_owned());
+        if found && let Some(name) = name.filter(|n| !names.contains(n)) {
+            names.push(name);
         }
     }
     let bytes = apps
