@@ -79,26 +79,23 @@ jobs:
           name: linux
           path: target/release/beautiful-disk-linux-x86_64.tar.gz
 
+  # Each on its own processor, the same runners the Windows tests use.
   windows:
     strategy:
       matrix:
         include:
-          - target: x86_64-pc-windows-msvc
-            arch: x86_64
-          - target: aarch64-pc-windows-msvc
-            arch: aarch64
-    runs-on: windows-latest
+          - arch: x86_64
+            runner: windows-latest
+          - arch: aarch64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
+      - run: cargo build --release
       # The exe sits at the root of the zip, where the updater looks for it.
-      - run: Compress-Archive -Path target/${{ matrix.target }}/release/beautifuldisk.exe -DestinationPath beautiful-disk-windows-${{ matrix.arch }}.zip
+      - run: Compress-Archive -Path target/release/beautifuldisk.exe -DestinationPath beautiful-disk-windows-${{ matrix.arch }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
