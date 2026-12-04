@@ -13,11 +13,11 @@ export const FAQ = [
   },
   {
     q: "What does it clear?",
-    a: "node_modules folders, Rust build output, Xcode build data, archives and device support, iOS simulators and Android emulators, agent worktrees from T3 Code, Codex, Cursor and Conductor, Docker build cache and unused images, package caches (Gradle, Maven, Yarn, pnpm, bun, npm, Go, Cargo, uv, pip, Deno, Composer, Dart, Homebrew, CocoaPods), build caches (.next, .turbo, Bazel, ccache, sccache, JetBrains, VS Code, Python .venv folders), test browsers from Playwright, Cypress and Puppeteer, browser caches, downloaded models from Hugging Face, Ollama, LM Studio and PyTorch, old installers and the Trash.",
+    a: "node_modules folders, Rust build output, Xcode build data, archives and device support, iOS simulators and Android emulators, agent worktrees from T3 Code, Codex, Cursor and Conductor, Docker build cache and unused images, package caches (Gradle, Maven, Yarn, pnpm, bun, npm, Go, Cargo, uv, pip, Deno, Composer, Dart, Homebrew, CocoaPods), build caches (.next, .turbo, Bazel, ccache, sccache, JetBrains, VS Code, Python .venv folders), test browsers from Playwright, Cypress and Puppeteer, browser caches, downloaded models from Hugging Face, Ollama, LM Studio and PyTorch, old installers and the Trash. It also finds old Rust toolchains, Python and Node versions, Android SDK packages, simulator runtimes and coding agent versions, editor extensions that were replaced, temp files apps left behind, unfinished downloads and site data in each browser. Your own things, like WhatsApp and Telegram media, iPhone and iPad backups and old Claude Code and Codex chats, show up unpicked and go to the Trash.",
   },
   {
     q: "Is it safe to use?",
-    a: "It only offers things that can be downloaded or built again. Running simulators and emulators are kept, worktrees with changes are kept, and Docker volumes and stopped containers are only cleared when you pick them. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted.",
+    a: "It only offers things that can be downloaded or built again. Running simulators and emulators are kept, worktrees with changes are kept, and Docker volumes and stopped containers are only cleared when you pick them. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted. Your own things the cleaner finds, like chat media, device backups and old agent chats, start unpicked and go to the Trash as well.",
   },
   {
     q: "How do I install Beautiful Disk on a Mac?",

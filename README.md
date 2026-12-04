@@ -28,12 +28,17 @@ Beautiful Disk is a native desktop app, written in Rust, that scans your whole d
 - **Disk usage at a glance.** Scans your disk in seconds and shows it as one dithered bar: apps, developer files, photos, movies, documents, music, caches, trash and system data.
 - **Developer cache cleaner.** Finds clutter that is safe to clear and lays it out as a treemap, sized by bytes:
   - `node_modules`, Rust `target` build output, Xcode DerivedData, archives and device support
-  - iOS simulators and Android emulators (running ones are kept)
+  - iOS simulators and Android emulators, with their caches, snapshots and unused runtimes (running ones are kept)
   - Agent worktrees from T3 Code, Codex, Cursor and Conductor (only ones without changes)
   - Docker build cache and unused images (volumes and containers are never touched)
   - Package caches: Gradle, Maven, Yarn, pnpm, bun, npm, Go, Cargo, uv, pip, Deno, Composer, Dart, Homebrew, CocoaPods
   - Build caches: `.next`, `.turbo`, Bazel, ccache, sccache, JetBrains, VS Code, Python `.venv` folders
   - Test browsers (Playwright, Cypress, Puppeteer), browser caches, downloaded AI models (Hugging Face, Ollama, LM Studio, PyTorch), old installers and the Trash
+  - Old versions: Rust toolchains, Python and Node versions, Android SDK packages, coding agent versions, and Homebrew packages nothing needs any more
+  - Editor leftovers: extension versions VS Code, Cursor and Windsurf replaced, and the data they kept for folders you deleted
+  - Unfinished downloads, temp files apps left behind, Quick Look thumbnails and the clang module cache
+  - Site data in each browser, a line per site, so one site's data can go while the rest stays
+  - Your own things, unpicked and moved to the Trash: WhatsApp and Telegram media, iPhone and iPad backups, Claude Code and Codex chats untouched for a week, old macOS installers and Xcode versions you don't use
 - **Clears it all at once.** Everything you picked goes at the same time, with quiet ticks and a whoosh when it is gone.
 - **Duplicate file finder.** Finds files you have more than one copy of, and screenshots older than three months, in Pictures, Documents, Movies, Desktop and Downloads. Open one to see its copies side by side and pick which to keep. They go to the Trash, with Put back.
 
@@ -56,7 +61,7 @@ Most of the space usually sits in tool output, not your own files: `node_modules
 
 ### Is it safe to delete what Beautiful Disk finds?
 
-It only offers things that can be downloaded or built again. Running simulators and emulators are kept, agent worktrees with changes are kept, and Docker volumes and containers are never touched. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted.
+It only offers things that can be downloaded or built again. Running simulators and emulators are kept, agent worktrees with changes are kept, and Docker volumes and containers are never touched. Your own files, like duplicates and old screenshots, go to the Trash with Put back, never straight to deleted. Your own things the cleaner finds, like chat media, device backups and old agent chats, start unpicked and go to the Trash as well.
 
 ### How do I delete Xcode DerivedData and old iOS simulators?
 
