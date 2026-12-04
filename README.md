@@ -80,6 +80,16 @@ Yes, on x86_64 Linux with X11 or Wayland and Vulkan drivers. The same install co
 
 Yes. No account, no trial and no paid tier. The full source code is in this repository.
 
+## Privacy
+
+Release builds send anonymous usage data to [PostHog](https://posthog.com), so we can see how many people use the app and which parts they use. You can turn it off in Settings with "Share anonymous usage data".
+
+- **What is sent:** a random ID made on first launch, the app version, macOS or Linux version, CPU type, Mac model (like `Mac15,6`) or Linux distribution, and disk size. Then events: the app opening, scans (how long, how full the disk is), what was cleared (the names from the app's own list, like "node_modules" or "iOS simulators", with sizes), how many duplicates and screenshots went to the Trash, your settings, and crash reports.
+- **What is never sent:** file or folder paths and names, project names, your user or computer name, email, Docker image names or the apps you remove. IP addresses are not stored, and crash reports replace your home folder with `~`.
+- **Feedback** sends only what you type, even with usage data off.
+
+Builds from source send nothing unless `POSTHOG_API_KEY` is set at build time.
+
 ## Build from source
 
 ```sh
