@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::scroll::{Scroll, measure};
-use super::{BG, Card, FG, LINE, MUTED, Phase, duo, gb, icon, tilde, tone};
+use super::{Card, FG, LINE, MUTED, Phase, duo, gb, icon, overlay, tilde, tone};
 use crate::disk::{self, Category};
 use crate::ui::z;
 use crate::uninstall::{self, App};
@@ -247,20 +247,7 @@ impl Card {
             )
             .child(body);
 
-        Some(
-            div()
-                .id("apps")
-                .absolute()
-                .inset_0()
-                .p_6()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba((BG << 8) | 0xd8))
-                .occlude()
-                .child(panel)
-                .into_any_element(),
-        )
+        Some(overlay("apps").child(panel).into_any_element())
     }
 
     fn app_row(&self, i: usize, app: &App, apps: &Apps, cx: &mut Context<Self>) -> AnyElement {

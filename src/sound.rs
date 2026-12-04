@@ -1,12 +1,14 @@
 //! Quiet synthesized sounds for the dither: a tick as bars grow, the same
 //! tick played backwards as they shrink, and a soft whoosh when an item is
-//! cleared away. Without an audio device the app stays silent.
+//! cleared away. Without an audio device, or with Sound off in Settings,
+//! the app stays silent.
 
 use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rodio::buffer::SamplesBuffer;
@@ -16,6 +18,13 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink};
 const RATE: u32 = 44_100;
 /// At most this many ticks a second, however fast a bar moves.
 const MAX_RATE: f32 = 24.0;
+
+/// The Sound setting. Every sound goes through [`Sound::play`], which checks it.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
 
 pub struct Sound {
     sink: Option<MixerDeviceSink>,
@@ -57,6 +66,9 @@ impl Sound {
     }
 
     fn play(&self, samples: Vec<f32>) {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(log) = &self.log {
             let (start, file) = &mut *log.borrow_mut();
             let mut record = start.elapsed().as_secs_f64().to_le_bytes().to_vec();

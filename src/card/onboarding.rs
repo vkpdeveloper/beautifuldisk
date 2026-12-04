@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::access::{self, Folder};
-use crate::ui::z;
+use crate::ui::{self, z};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Ask {
@@ -393,8 +393,8 @@ impl Card {
             .bg(rgb(BG))
             .text_color(rgb(FG))
             .text_size(z(13.0))
-            .px_5()
-            .pt_5()
+            .px(z(ui::PAD_SIDE))
+            .pt(z(ui::BELOW_LIGHTS))
             .pb_3()
             .gap_4()
             .child(

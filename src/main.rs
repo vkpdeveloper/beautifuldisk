@@ -11,8 +11,13 @@ mod fsevents;
 #[cfg(target_os = "macos")]
 mod grant;
 mod history;
+#[cfg(target_os = "macos")]
+mod mac_window;
+#[cfg(target_os = "macos")]
+mod menubar;
 mod mosaic;
 mod pixel_text;
+mod settings;
 mod uninstall;
 mod update;
 /// Linux has no change journal that outlives the app, so every scan is full.
@@ -44,12 +49,21 @@ use gpui_kit::*;
 
 actions!(
     beautifuldisk,
-    [Quit, CheckForUpdates, Dismiss, ZoomIn, ZoomOut, ZoomReset]
+    [
+        Quit,
+        CloseWindow,
+        CheckForUpdates,
+        ShowSettings,
+        Dismiss,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
+    ]
 );
 
 assets::icon_assets!(
     ExtraIcons,
-    [RefreshCw, LayoutGrid, ArrowDown, Container, Check]
+    [RefreshCw, LayoutGrid, ArrowDown, Container, Check, Settings]
 );
 
 /// The app's own two-layer icons from `assets/icons`, served as
@@ -124,7 +138,25 @@ fn main() {
             let (x, y) = v.split_once(',')?;
             Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
         });
-    application().with_assets(AppAssets).run(move |cx| {
+    let saved = settings::load();
+    let app = application().with_assets(AppAssets);
+    // Without a Dock icon from the start, so it never flashes there. GPUI
+    // calls this headless on macOS; windows still open as usual.
+    #[cfg(target_os = "macos")]
+    let app = if saved.hide_dock {
+        app.with_windowing(WindowingRequest::Headless)
+    } else {
+        app
+    };
+    // The Dock icon clicked, or the app opened again, while the window is
+    // hidden.
+    app.on_reopen(show_window);
+    app.run(move |cx| {
+        // Read while the launch event is still current.
+        #[cfg(target_os = "macos")]
+        let quiet = saved.menu_bar && !demo && settings::launched_at_login();
+        #[cfg(not(target_os = "macos"))]
+        let quiet = false;
         init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         // Figtree from Google Fonts, bundled so it looks the same everywhere.
@@ -140,7 +172,8 @@ fn main() {
         Theme::global_mut(cx).font_family = FONT.into();
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", Quit, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-,", ShowSettings, None),
             KeyBinding::new("escape", Dismiss, Some("Card")),
             // "secondary" is Cmd on macOS and Ctrl on Linux.
             KeyBinding::new("secondary-=", ZoomIn, None),
@@ -149,6 +182,25 @@ fn main() {
             KeyBinding::new("secondary-0", ZoomReset, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        // Deferred: these can come from inside the window, which is busy
+        // until the action is handled.
+        cx.on_action(|_: &CloseWindow, cx| {
+            cx.defer(|cx| {
+                if let Some(handle) = main_window(cx) {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        if close_window(window, cx) {
+                            window.remove_window();
+                        }
+                    });
+                }
+            })
+        });
+        cx.on_action(|_: &ShowSettings, cx| {
+            cx.defer(|cx| {
+                show_window(cx);
+                show_settings(cx);
+            })
+        });
         cx.on_action(|_: &ZoomIn, cx| ui::change(ui::Change::In, cx));
         cx.on_action(|_: &ZoomOut, cx| ui::change(ui::Change::Out, cx));
         cx.on_action(|_: &ZoomReset, cx| ui::change(ui::Change::Reset, cx));
@@ -156,6 +208,7 @@ fn main() {
         {
             cx.on_action(|_: &CheckForUpdates, _| update::check());
             cx.set_menus([Menu::new("Beautiful Disk").items([
+                MenuItem::action("Settings…", ShowSettings),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Quit Beautiful Disk", Quit),
@@ -164,6 +217,7 @@ fn main() {
                 update::start();
             }
         }
+        settings::init(saved, cx);
 
         let screen = cx
             .primary_display()
@@ -175,21 +229,81 @@ fn main() {
                 Some((x, y)) => WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), window)),
                 None => WindowBounds::centered(window, cx),
             }),
-            // macOS: no title bar. Linux: the title shows in the taskbar and
-            // app switcher.
-            titlebar: (!cfg!(target_os = "macos")).then(|| TitlebarOptions {
+            // macOS: no title bar, just the traffic lights inside the card.
+            // Linux: the title shows in the taskbar and app switcher.
+            titlebar: Some(TitlebarOptions {
                 title: Some("Beautiful Disk".into()),
-                ..Default::default()
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: Some(ui::traffic_lights()),
             }),
             // Matches beautifuldisk.desktop, so Linux docks show its icon.
             app_id: Some("beautifuldisk".into()),
             is_resizable: false,
+            // Opened at login with the menu bar icon on: wait there, scanning.
+            show: !quiet,
+            focus: !quiet,
             ..Default::default()
         };
-        open_window(options, cx, |_, cx| {
+        let (window, card) = open_window(options, cx, |window, cx| {
+            window.on_window_should_close(cx, close_window);
+            #[cfg(target_os = "macos")]
+            mac_window::allow_full_screen(window);
             cx.new(|cx| card::Card::new(demo, autoplay, cx))
         })
         .expect("failed to open window");
-        cx.activate(true);
+        cx.set_global(MainWindow { window, card });
+        if !quiet {
+            cx.activate(true);
+        }
     });
+}
+
+struct MainWindow {
+    window: AnyWindowHandle,
+    card: Entity<card::Card>,
+}
+
+impl Global for MainWindow {}
+
+fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<MainWindow>().map(|w| w.window)
+}
+
+fn main_card(cx: &App) -> Option<Entity<card::Card>> {
+    cx.try_global::<MainWindow>().map(|w| w.card.clone())
+}
+
+/// Closing the window, by its close button or Cmd-W. With the menu bar
+/// icon on, the app stays there and the window only hides, keeping the scan
+/// for next time. Otherwise the app quits. Returns whether the window may
+/// close.
+fn close_window(window: &mut Window, cx: &mut App) -> bool {
+    #[cfg(target_os = "macos")]
+    if settings::get(cx).menu_bar {
+        mac_window::hide(window);
+        return false;
+    }
+    let _ = window;
+    cx.quit();
+    true
+}
+
+/// Brings the window to the front, showing it again if it was hidden.
+pub fn show_window(cx: &mut App) {
+    if let Some(handle) = main_window(cx) {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
+    cx.activate(true);
+}
+
+pub fn rescan(cx: &mut App) {
+    if let Some(card) = main_card(cx) {
+        card.update(cx, |card, cx| card.rescan(cx));
+    }
+}
+
+pub fn show_settings(cx: &mut App) {
+    if let Some(card) = main_card(cx) {
+        card.update(cx, |card, cx| card.show_settings(cx));
+    }
 }

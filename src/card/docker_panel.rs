@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::scroll::Scroll;
 use super::tip::Tip;
-use super::{BG, Card, LINE, MUTED, Phase, WARN};
+use super::{Card, LINE, MUTED, Phase, WARN, overlay};
 use crate::docker::{self, Chosen, Docker, State};
 use crate::icons::{self, Logo, Source};
 use crate::ui::z;
@@ -437,16 +437,7 @@ impl Card {
             .children(footer);
 
         Some(
-            div()
-                .id("docker")
-                .absolute()
-                .inset_0()
-                .p_6()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba((BG << 8) | 0xd8))
-                .occlude()
+            overlay("docker")
                 .child(card)
                 .children(panel.asking.then(|| self.ask_keep_logs_small(cx)))
                 .into_any_element(),
@@ -752,18 +743,7 @@ impl Card {
                                 })),
                         ),
                 );
-        div()
-            .id("docker-ask")
-            .absolute()
-            .inset_0()
-            .p_6()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba((BG << 8) | 0xd8))
-            .occlude()
-            .child(dialog)
-            .into_any_element()
+        overlay("docker-ask").child(dialog).into_any_element()
     }
 }
 
