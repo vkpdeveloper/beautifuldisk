@@ -240,6 +240,10 @@ pub struct Card {
     reload_panels: bool,
     /// When the current scan started, for usage analytics.
     scan_started: Instant,
+    /// Whether the current scan started with nobody looking: the timed
+    /// rescan, or a launch hidden in the menu bar. Kept apart in usage
+    /// analytics so they don't count as people using the app.
+    pub scan_background: bool,
     /// Holds keyboard focus so Escape reaches the card.
     focus: FocusHandle,
     /// Which list fills the bottom: the caches, or the user's own files.
@@ -335,6 +339,7 @@ impl Card {
             last_scan: Instant::now(),
             focus: cx.focus_handle(),
             scan_started: Instant::now(),
+            scan_background: false,
         };
         if cfg!(not(target_os = "macos")) && !demo {
             card.check_update(cx);
@@ -370,7 +375,10 @@ impl Card {
                         || this.docker.as_ref().is_some_and(|d| d.shown)
                         || this.confirm.is_some();
                     if due && !in_use {
+                        let before = this.last_scan;
                         this.rescan(cx);
+                        // Only if it started: a busy card skips it.
+                        this.scan_background = this.last_scan != before;
                     }
                 });
             }
@@ -401,6 +409,7 @@ impl Card {
         self.phase = Phase::Scanning;
         self.last_scan = Instant::now();
         self.scan_started = Instant::now();
+        self.scan_background = false;
         self.report = Report::default();
         self.target = [0.0; 9];
         self.shown = [0.0; 9];
@@ -556,7 +565,7 @@ impl Card {
                             "duration_ms" => self.scan_started.elapsed().as_millis() as u64,
                             "used_bytes" => self.volume.used,
                             "total_bytes" => self.volume.total,
-                            "background" => false,
+                            "background" => std::mem::take(&mut self.scan_background),
                         },
                     );
                     // After the scan, so the reads don't compete with it.

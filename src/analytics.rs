@@ -52,14 +52,15 @@ static CLIENT: OnceLock<Client> = OnceLock::new();
 static SHARING: AtomicBool = AtomicBool::new(true);
 
 /// Starts the sender and the crash reporter. Does nothing without a key.
-pub fn init() {
+/// `sharing` is the saved "Share anonymous usage data" setting.
+pub fn init(sharing: bool) {
     let Some(key) = KEY.filter(|key| !key.is_empty()) else {
         return;
     };
     let Some(id) = device_id() else {
         return;
     };
-    SHARING.store(saved_sharing(), Relaxed);
+    SHARING.store(sharing, Relaxed);
     let (queue, events) = mpsc::channel();
     let client = Client {
         key,
@@ -90,8 +91,9 @@ pub fn sharing() -> bool {
     SHARING.load(Relaxed)
 }
 
-fn saved_sharing() -> bool {
-    fs::read_to_string(dir().join("share-usage")).map_or(true, |s| s.trim() != "off")
+/// Follows the setting. Saving it is up to [`crate::settings`].
+pub fn set_sharing(on: bool) {
+    SHARING.store(on, Relaxed);
 }
 
 /// Queues `event`. Returns at once; sending happens on its own thread, and
@@ -104,15 +106,26 @@ pub fn capture(event: &str, props: Props) {
     let _ = client.queue.lock().unwrap().send(Message::Event(event));
 }
 
-/// The launch event. Also sets the device details on the person, so people
-/// can be counted by system or model.
-pub fn app_opened() {
+/// The window opening for the user, counted as an active user. Also sets
+/// the device details and `settings` on the person, so people can be
+/// counted by system, model or what they turned on.
+pub fn app_opened(settings: Props, launched_at_login: bool) {
     let Some(client) = CLIENT.get() else {
         return;
     };
+    let mut person = client.device.clone();
+    person.extend(settings);
     let mut props = Props::new();
-    props.insert("$set".into(), client.device.clone().into());
+    props.insert("launched_at_login".into(), launched_at_login.into());
+    props.insert("$set".into(), person.into());
     capture("app_opened", props);
+}
+
+/// Sets properties on the person, like the settings after a change.
+pub fn set_person(props: Props) {
+    let mut event = Props::new();
+    event.insert("$set".into(), props.into());
+    capture("$set", event);
 }
 
 /// Sends what is queued and waits for it, up to [`FLUSH_WAIT`].
@@ -271,7 +284,7 @@ fn source_file(file: &str) -> &str {
     }
 }
 
-/// Where the id and the sharing setting are kept, next to the saved zoom.
+/// Where the id is kept, next to the saved settings.
 fn dir() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {

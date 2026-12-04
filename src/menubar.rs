@@ -19,6 +19,7 @@ enum Command {
     Open,
     Rescan,
     Settings,
+    Feedback,
     MenuBar,
     HideDock,
     OpenAtLogin,
@@ -27,10 +28,11 @@ enum Command {
 }
 
 /// Menu items carry their command as a tag, its index here.
-const COMMANDS: [Command; 8] = [
+const COMMANDS: [Command; 9] = [
     Command::Open,
     Command::Rescan,
     Command::Settings,
+    Command::Feedback,
     Command::MenuBar,
     Command::HideDock,
     Command::OpenAtLogin,
@@ -82,6 +84,7 @@ fn run(command: Command, cx: &mut App) {
             crate::show_window(cx);
             crate::show_settings(cx);
         }
+        Command::Feedback => crate::feedback::open(cx),
         Command::MenuBar => settings::update(cx, |s| s.menu_bar = !s.menu_bar),
         Command::HideDock => settings::update(cx, |s| s.hide_dock = !s.hide_dock),
         Command::OpenAtLogin => settings::update(cx, |s| s.open_at_login = !s.open_at_login),
@@ -154,6 +157,7 @@ fn menu(settings: Settings, target: &Target, mtm: MainThreadMarker) -> Retained<
     add("Rescan", Command::Rescan, None);
     separator();
     add("Settings…", Command::Settings, None);
+    add("Send Feedback…", Command::Feedback, None);
     separator();
     add(
         "Show in Menu Bar",

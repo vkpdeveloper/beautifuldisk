@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, Global};
 
-use crate::disk;
+use crate::{analytics, disk};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
@@ -17,6 +17,8 @@ pub struct Settings {
     /// never saved here.
     pub open_at_login: bool,
     pub sound: bool,
+    /// Anonymous usage data for [`crate::analytics`]. Feedback goes either way.
+    pub share_usage: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             hide_dock: false,
             open_at_login: false,
             sound: true,
+            share_usage: true,
         }
     }
 }
@@ -54,6 +57,7 @@ impl Settings {
                 "menu-bar" => settings.menu_bar = on,
                 "hide-dock" => settings.hide_dock = on,
                 "sound" => settings.sound = on,
+                "usage-data" => settings.share_usage = on,
                 _ => {}
             }
         }
@@ -63,11 +67,28 @@ impl Settings {
     fn text(&self) -> String {
         let on = |v: bool| if v { "on" } else { "off" };
         format!(
-            "menu-bar={}\nhide-dock={}\nsound={}\n",
+            "menu-bar={}\nhide-dock={}\nsound={}\nusage-data={}\n",
             on(self.menu_bar),
             on(self.hide_dock),
-            on(self.sound)
+            on(self.sound),
+            on(self.share_usage)
         )
+    }
+
+    /// Every setting, as person properties for usage analytics.
+    pub fn person(&self) -> analytics::Props {
+        let mut props = analytics::props! {
+            "sound" => self.sound,
+            "share_usage" => self.share_usage,
+        };
+        if cfg!(target_os = "macos") {
+            props.extend(analytics::props! {
+                "menu_bar_icon" => self.menu_bar,
+                "hide_from_dock" => self.hide_dock,
+                "open_at_login" => self.open_at_login,
+            });
+        }
+        props
     }
 }
 
@@ -113,6 +134,11 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     }
     cx.set_global(new);
     crate::sound::set_enabled(new.sound);
+    // Turned off, this sends nothing; turned on, it records the change.
+    analytics::set_sharing(new.share_usage);
+    if new != old {
+        analytics::set_person(new.person());
+    }
     #[cfg(target_os = "macos")]
     {
         if new.hide_dock != old.hide_dock {
@@ -228,6 +254,7 @@ mod tests {
         assert!(!settings.sound);
         assert!(settings.menu_bar);
         assert!(!settings.hide_dock);
+        assert!(settings.share_usage);
     }
 
     #[test]
@@ -237,6 +264,7 @@ mod tests {
             hide_dock: true,
             open_at_login: false,
             sound: false,
+            share_usage: false,
         };
         assert_eq!(Settings::parse(&settings.text()), settings);
     }

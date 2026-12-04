@@ -40,6 +40,20 @@ impl Card {
             }));
         }
         rows.push(toggle("Sound", s.sound, true, |s, on| s.sound = on));
+        rows.push(toggle(
+            "Share anonymous usage data",
+            s.share_usage,
+            true,
+            |s, on| s.share_usage = on,
+        ));
+        rows.push(row(
+            "Send feedback",
+            Button::new("settings-feedback")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronRight)
+                .on_click(|_, _, cx| crate::feedback::open(cx)),
+        ));
 
         let panel = v_flex()
             .w_full()

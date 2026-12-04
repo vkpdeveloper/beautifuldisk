@@ -141,11 +141,11 @@ fn main() {
             let (x, y) = v.split_once(',')?;
             Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
         });
+    let saved = settings::load();
     // The demo is for recordings, not real use.
     if !demo {
-        analytics::init();
+        analytics::init(saved.share_usage);
     }
-    let saved = settings::load();
     let app = application().with_assets(AppAssets);
     // Without a Dock icon from the start, so it never flashes there. GPUI
     // calls this headless on macOS; windows still open as usual.
@@ -161,11 +161,18 @@ fn main() {
     app.run(move |cx| {
         // Read while the launch event is still current.
         #[cfg(target_os = "macos")]
-        let quiet = saved.menu_bar && !demo && settings::launched_at_login();
+        let at_login = !demo && settings::launched_at_login();
         #[cfg(not(target_os = "macos"))]
-        let quiet = false;
+        let at_login = false;
+        let quiet = saved.menu_bar && at_login;
         init(cx);
-        analytics::app_opened();
+        // A launch that waits hidden in the menu bar counts once the user
+        // opens the window, in show_window.
+        if quiet {
+            cx.set_global(OpenedAtLogin);
+        } else {
+            analytics::app_opened(saved.person(), at_login);
+        }
         // Quitting waits briefly for queued events to go.
         cx.on_app_quit(|_| {
             analytics::flush();
@@ -270,6 +277,10 @@ fn main() {
             cx.new(|cx| card::Card::new(demo, autoplay, cx))
         })
         .expect("failed to open window");
+        if quiet {
+            // Its scan runs with nobody looking.
+            card.update(cx, |card, _| card.scan_background = true);
+        }
         cx.set_global(MainWindow { window, card });
         if !quiet {
             cx.activate(true);
@@ -307,8 +318,17 @@ fn close_window(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// Launched at login into the menu bar, and the window not opened yet.
+struct OpenedAtLogin;
+
+impl Global for OpenedAtLogin {}
+
 /// Brings the window to the front, showing it again if it was hidden.
 pub fn show_window(cx: &mut App) {
+    if cx.has_global::<OpenedAtLogin>() {
+        cx.remove_global::<OpenedAtLogin>();
+        analytics::app_opened(settings::get(cx).person(), true);
+    }
     if let Some(handle) = main_window(cx) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
     }
