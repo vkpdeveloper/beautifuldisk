@@ -52,7 +52,13 @@ function Install-BeautifulDisk {
             $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
         }
         New-Item -ItemType Directory -Force $dir | Out-Null
-        Move-Item -Force (Join-Path $tmp 'beautifuldisk.exe') $exe
+        # Windows PowerShell's Move-Item won't replace a file, and Windows
+        # won't delete a running exe but will move one. The old copy goes to
+        # the temp folder, deleted below once nothing holds it.
+        if (Test-Path $exe) {
+            Move-Item $exe (Join-Path $tmp 'old.exe')
+        }
+        Move-Item (Join-Path $tmp 'beautifuldisk.exe') $exe
 
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
             (Join-Path ([Environment]::GetFolderPath('Programs')) 'Beautiful Disk.lnk'))

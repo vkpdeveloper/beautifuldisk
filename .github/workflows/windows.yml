@@ -58,12 +58,15 @@ jobs:
           if (-not (Test-Path $exe)) { throw "No $exe" }
           if (-not (Test-Path $lnk)) { throw "No $lnk" }
 
-      # A look at the first window of the installed app. The runner has no
-      # GPU, so the app may not draw, and that doesn't fail the build.
+      - name: Check the app opened and stays open
+        run: |
+          Start-Sleep -Seconds 20
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+      # A look at the first window. The Arm runner may still show Windows'
+      # first-run screens over it.
       - name: Screenshot
         continue-on-error: true
         run: |
-          Start-Sleep -Seconds 20
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
@@ -82,7 +85,8 @@ jobs:
         run: |
           $env:BEAUTIFULDISK_ZIP = "$PWD\$env:ZIP"
           Get-Content install.ps1 -Raw | Invoke-Expression
-          Start-Sleep -Seconds 5
-          Get-Process beautifuldisk -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 10
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+          Get-Process beautifuldisk | Stop-Process -Force
 
       - run: cargo test
