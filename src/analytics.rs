@@ -11,7 +11,6 @@
 //! the real one, and location lookup is turned off.
 
 use std::fs;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -381,6 +380,8 @@ fn dir() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Local\beautifuldisk")
     } else {
         home.join(".config/beautifuldisk")
     }
@@ -403,11 +404,30 @@ fn device_id() -> Option<String> {
 
 /// A random UUID v4.
 fn random_id() -> Option<String> {
+    Some(uuid_v4(random_bytes()?))
+}
+
+#[cfg(unix)]
+fn random_bytes() -> Option<[u8; 16]> {
+    use std::io::Read;
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .ok()?;
-    Some(uuid_v4(bytes))
+    Some(bytes)
+}
+
+/// Windows has no /dev/urandom. std seeds each `RandomState` from the
+/// system's random source, which is plenty for an id.
+#[cfg(windows)]
+fn random_bytes() -> Option<[u8; 16]> {
+    use std::hash::BuildHasher;
+    let half =
+        || std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now());
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&half().to_ne_bytes());
+    bytes[8..].copy_from_slice(&half().to_ne_bytes());
+    Some(bytes)
 }
 
 fn uuid_v4(mut b: [u8; 16]) -> String {
@@ -440,7 +460,15 @@ fn device() -> Props {
             props.insert("mac_model".into(), model.into());
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        props.insert("$os".into(), "Windows".into());
+        if let Some((version, name)) = crate::win::os_version() {
+            props.insert("$os_version".into(), version.into());
+            props.insert("windows_name".into(), name.into());
+        }
+    }
+    #[cfg(target_os = "linux")]
     {
         props.insert("$os".into(), "Linux".into());
         let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -483,6 +511,14 @@ fn sysctl(name: &str) -> Option<String> {
 }
 
 /// UTC time like "2026-12-04T10:02:03Z".
+#[cfg(windows)]
+fn now_utc() -> String {
+    let [y, mo, d, h, mi, sec] = crate::win::time_now(false);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z")
+}
+
+/// UTC time like "2026-12-04T10:02:03Z".
+#[cfg(unix)]
 fn now_utc() -> String {
     // SAFETY: gmtime_r and strftime write only into the buffers given.
     unsafe {

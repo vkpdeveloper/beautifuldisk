@@ -12,6 +12,8 @@ pub fn path() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk/history.log")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Local\beautifuldisk\history.log")
     } else {
         // Not under ~/.cache, which App caches empties.
         home.join(".local/state/beautifuldisk/history.log")
@@ -47,6 +49,14 @@ pub fn record(item: &Item, freed: u64, open: Option<&str>) {
 }
 
 /// Local time like "2026-11-17 14:02".
+#[cfg(windows)]
+fn now() -> String {
+    let [y, mo, d, h, mi, _] = crate::win::time_now(true);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
+}
+
+/// Local time like "2026-11-17 14:02".
+#[cfg(unix)]
 fn now() -> String {
     // SAFETY: localtime_r and strftime write only into the buffers given.
     unsafe {

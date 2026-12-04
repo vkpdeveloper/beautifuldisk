@@ -1,3 +1,21 @@
+// A windowed app on Windows, without a console. Debug builds keep theirs
+// for logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+/// What the system calls its trash, for UI copy, as a literal for `concat!`.
+#[cfg(not(windows))]
+macro_rules! trash {
+    () => {
+        "Trash"
+    };
+}
+#[cfg(windows)]
+macro_rules! trash {
+    () => {
+        "Recycle Bin"
+    };
+}
+
 mod access;
 mod analytics;
 mod bar;
@@ -22,7 +40,10 @@ mod pixel_text;
 mod settings;
 mod uninstall;
 mod update;
-/// Linux has no change journal that outlives the app, so every scan is full.
+#[cfg(windows)]
+mod win;
+/// Linux and Windows have no change journal this reads, so every scan is
+/// full.
 #[cfg(not(target_os = "macos"))]
 mod fsevents {
     pub struct Change {
@@ -40,6 +61,8 @@ mod fsevents {
 }
 mod icons;
 mod sound;
+#[cfg(windows)]
+mod tray;
 mod tree;
 mod treemap;
 mod ui;
@@ -129,6 +152,11 @@ impl AssetSource for AppAssets {
 pub const FONT: &str = "Figtree";
 
 fn main() {
+    // A second launch shows the first copy's window instead.
+    #[cfg(windows)]
+    if !win::first_instance() {
+        return;
+    }
     // `--demo` plays a scripted scan and clean with sample data and deletes nothing.
     // `--autoplay` is the demo playing itself: it hovers a few items, then clears.
     let autoplay = std::env::args().any(|arg| arg == "--autoplay");
@@ -161,9 +189,9 @@ fn main() {
     app.on_reopen(show_window);
     app.run(move |cx| {
         // Read while the launch event is still current.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let at_login = !demo && settings::launched_at_login();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let at_login = false;
         let quiet = saved.menu_bar && at_login;
         init(cx);
@@ -259,7 +287,8 @@ fn main() {
                 None => WindowBounds::centered(window, cx),
             }),
             // macOS: no title bar, just the traffic lights inside the card.
-            // Linux: the title shows in the taskbar and app switcher.
+            // Linux and Windows: the system's title bar, and the title in
+            // the taskbar and app switcher.
             titlebar: Some(TitlebarOptions {
                 title: Some("Beautiful Disk".into()),
                 appears_transparent: cfg!(target_os = "macos"),
@@ -307,13 +336,18 @@ fn main_card(cx: &App) -> Option<Entity<card::Card>> {
 }
 
 /// Closing the window, by its close button or Cmd-W. With the menu bar
-/// icon on, the app stays there and the window only hides, keeping the scan
-/// for next time. Otherwise the app quits. Returns whether the window may
-/// close.
+/// (or notification area) icon on, the app stays there and the window only
+/// hides, keeping the scan for next time. Otherwise the app quits. Returns
+/// whether the window may close.
 fn close_window(window: &mut Window, cx: &mut App) -> bool {
     #[cfg(target_os = "macos")]
     if settings::get(cx).menu_bar {
         mac_window::hide(window);
+        return false;
+    }
+    #[cfg(windows)]
+    if settings::get(cx).menu_bar {
+        win::hide(window);
         return false;
     }
     let _ = window;
@@ -333,7 +367,12 @@ pub fn show_window(cx: &mut App) {
         analytics::app_opened(settings::get(cx).person(), true);
     }
     if let Some(handle) = main_window(cx) {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        let _ = handle.update(cx, |_, window, _| {
+            // GPUI only focuses a window that is showing.
+            #[cfg(windows)]
+            win::show(window);
+            window.activate_window();
+        });
     }
     cx.activate(true);
 }

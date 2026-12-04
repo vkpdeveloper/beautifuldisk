@@ -1,5 +1,6 @@
-//! The app's settings: sound, and on macOS the menu bar icon, the Dock icon
-//! and opening at login. Every change goes through [`update`], which keeps
+//! The app's settings: sound, on macOS the menu bar icon, the Dock icon
+//! and opening at login, and on Windows the notification area icon (the
+//! same `menu_bar` setting) and opening at login. Every change goes through [`update`], which keeps
 //! the app visible somewhere, saves it and applies it.
 
 use std::fs;
@@ -13,8 +14,8 @@ use crate::{analytics, disk};
 pub struct Settings {
     pub menu_bar: bool,
     pub hide_dock: bool,
-    /// macOS keeps this one, in Login Items, so it is read from there and
-    /// never saved here.
+    /// macOS keeps this one, in Login Items, and Windows in the Run key, so
+    /// it is read from there and never saved here.
     pub open_at_login: bool,
     pub sound: bool,
     /// Anonymous usage data for [`crate::analytics`]. Feedback goes either way.
@@ -87,12 +88,17 @@ impl Settings {
                 "hide_from_dock" => self.hide_dock,
                 "open_at_login" => self.open_at_login,
             });
+        } else if cfg!(windows) {
+            props.extend(analytics::props! {
+                "menu_bar_icon" => self.menu_bar,
+                "open_at_login" => self.open_at_login,
+            });
         }
         props
     }
 }
 
-/// The saved settings, with opening at login as macOS has it.
+/// The saved settings, with opening at login as the system has it.
 pub fn load() -> Settings {
     let mut settings = fs::read_to_string(path())
         .map(|text| Settings::parse(&text))
@@ -112,6 +118,8 @@ pub fn init(settings: Settings, cx: &mut App) {
     crate::sound::set_enabled(settings.sound);
     #[cfg(target_os = "macos")]
     crate::menubar::update(settings, cx);
+    #[cfg(windows)]
+    crate::tray::update(settings, cx);
 }
 
 /// Changes the settings, saves them and applies them right away.
@@ -148,6 +156,8 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
         }
         crate::menubar::update(new, cx);
     }
+    #[cfg(windows)]
+    crate::tray::update(new, cx);
     cx.refresh_windows();
 }
 
@@ -164,6 +174,8 @@ fn path() -> PathBuf {
     let home = disk::home();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/beautifuldisk/settings")
+    } else if cfg!(windows) {
+        home.join(r"AppData\Local\beautifuldisk\settings")
     } else {
         home.join(".config/beautifuldisk/settings")
     }
@@ -230,7 +242,10 @@ mod login {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+use crate::win::login;
+
+#[cfg(target_os = "linux")]
 mod login {
     pub fn enabled() -> bool {
         false
@@ -241,7 +256,7 @@ mod login {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub use login::launched_at_login;
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 //! Disk scanning and cleaning. UI-free: workers write into a shared
 //! [`Progress`] that the UI samples every frame.
 
-use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -49,7 +48,7 @@ impl Category {
             Category::Music => "Music",
             Category::System => "System data",
             Category::Caches => "Caches",
-            Category::Trash => "Trash",
+            Category::Trash => trash!(),
         }
     }
 }
@@ -60,8 +59,9 @@ pub struct Volume {
     pub used: u64,
 }
 
+#[cfg(unix)]
 pub fn volume() -> Volume {
-    let path = CString::new("/").unwrap();
+    let path = std::ffi::CString::new("/").unwrap();
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Volume { total: 0, used: 0 };
@@ -71,6 +71,16 @@ pub fn volume() -> Volume {
     Volume {
         total,
         used: total.saturating_sub(stat.f_bavail as u64 * block),
+    }
+}
+
+/// The drive Windows is on, which holds the user's folders.
+#[cfg(windows)]
+pub fn volume() -> Volume {
+    let (total, free) = crate::win::drive_space(&home()).unwrap_or((0, 0));
+    Volume {
+        total,
+        used: total.saturating_sub(free),
     }
 }
 
@@ -205,9 +215,22 @@ impl Progress {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into())
+}
+
+/// The user's `name` folder, like "Documents".
+#[cfg(unix)]
+pub(crate) fn user_folder(home: &Path, name: &str) -> PathBuf {
+    home.join(name)
+}
+
+/// Windows lets OneDrive move the user's folders into its own.
+#[cfg(windows)]
+pub(crate) fn user_folder(home: &Path, name: &str) -> PathBuf {
+    crate::win::known_folder(home, name)
 }
 
 /// Where each category lives. System data is whatever the disk uses beyond these.
@@ -228,7 +251,7 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".Trash"), Category::Trash),
     ];
     // Installed software lives in /usr and /opt plus Flatpak and Snap.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let mut roots = vec![
         ("/usr".into(), Category::Apps),
         ("/opt".into(), Category::Apps),
@@ -244,6 +267,8 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".cache"), Category::Caches),
         (h(".local/share/Trash"), Category::Trash),
     ];
+    #[cfg(windows)]
+    let mut roots = windows_roots(home);
     for dev in clutter::EXTRA_ROOTS
         .iter()
         .chain(clutter::PROJECTS)
@@ -270,6 +295,71 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
     roots.retain(|(path, _)| access::scannable(home, path));
     roots
 }
+
+/// Windows: Program Files, the user's folders wherever OneDrive moved them,
+/// tools' download caches, and the Recycle Bin.
+#[cfg(windows)]
+fn windows_roots(home: &Path) -> Vec<(PathBuf, Category)> {
+    let mut roots = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(dir) = std::env::var_os(var).map(PathBuf::from)
+            && !roots.iter().any(|(root, _)| *root == dir)
+        {
+            roots.push((dir, Category::Apps));
+        }
+    }
+    roots.push((home.join(r"AppData\Local\Programs"), Category::Apps));
+    roots.extend([
+        (user_folder(home, "Pictures"), Category::Photos),
+        (user_folder(home, "Videos"), Category::Movies),
+        (user_folder(home, "Documents"), Category::Documents),
+        (user_folder(home, "Desktop"), Category::Documents),
+        (user_folder(home, "Downloads"), Category::Documents),
+        (user_folder(home, "Music"), Category::Music),
+    ]);
+    let local = home.join(r"AppData\Local");
+    for cache in WINDOWS_CACHES {
+        roots.push((local.join(cache), Category::Caches));
+    }
+    for tool in ["pnpm", "Zed"] {
+        roots.push((local.join(tool), Category::Developer));
+    }
+    roots.push((home.join(r"AppData\Roaming\Code"), Category::Developer));
+    // Each drive's Recycle Bin keeps a folder per user. Only yours can be
+    // read, so the others are skipped.
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    roots.push((format!(r"{drive}\$Recycle.Bin").into(), Category::Trash));
+    roots
+}
+
+/// Windows: folders in AppData\Local that hold only what Windows and tools
+/// download or rebuild, like ~/Library/Caches on macOS.
+#[cfg(windows)]
+pub(crate) const WINDOWS_CACHES: &[&str] = &[
+    "Temp",
+    r"Microsoft\Windows\INetCache",
+    r"Microsoft\TypeScript",
+    r"Mozilla\Firefox\Profiles",
+    r"Mozilla\sccache",
+    "npm-cache",
+    "pnpm-cache",
+    "Yarn",
+    "go-build",
+    "pip",
+    "pypoetry",
+    "uv",
+    "NuGet",
+    "ms-playwright",
+    "Cypress",
+    "electron",
+    "electron-builder",
+    "node-gyp",
+    "deno",
+    "Composer",
+    "Coursier",
+    "vcpkg",
+    "Pub",
+];
 
 /// Scans every category root. Returns immediately.
 ///

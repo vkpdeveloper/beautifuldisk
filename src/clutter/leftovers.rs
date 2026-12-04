@@ -160,10 +160,7 @@ fn is_listed(path: &Path, names: &[String]) -> bool {
 }
 
 fn listed(program: &str, args: &[&str]) -> Option<Vec<String>> {
-    let out = run_for(
-        std::process::Command::new(program).args(args),
-        Duration::from_secs(10),
-    )?;
+    let out = run_for(super::command(program).args(args), Duration::from_secs(10))?;
     Some(out.lines().map(|l| l.trim().to_owned()).collect())
 }
 

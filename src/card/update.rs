@@ -91,7 +91,9 @@ mod linux {
                     .on_click(cx.listener(|this, _, _, cx| match &this.update {
                         Some(Update::Available(_)) => this.install_update(cx),
                         Some(Update::Ready(path)) => {
-                            if std::process::Command::new(path).spawn().is_ok() {
+                            // Windows: the new copy waits for this one to quit.
+                            let restart = std::process::Command::new(path).arg("--updated").spawn();
+                            if restart.is_ok() {
                                 cx.quit();
                             }
                         }

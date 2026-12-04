@@ -39,6 +39,16 @@ impl Card {
             rows.push(toggle("Open at login", s.open_at_login, true, |s, on| {
                 s.open_at_login = on
             }));
+        } else if cfg!(windows) {
+            rows.push(toggle(
+                "Show in notification area",
+                s.menu_bar,
+                true,
+                |s, on| s.menu_bar = on,
+            ));
+            rows.push(toggle("Open at login", s.open_at_login, true, |s, on| {
+                s.open_at_login = on
+            }));
         }
         rows.push(toggle("Sound", s.sound, true, |s, on| s.sound = on));
         rows.push(toggle(

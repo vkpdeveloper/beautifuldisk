@@ -471,7 +471,7 @@ impl Card {
         if f.busy() {
             return div()
                 .text_color(rgb(FG))
-                .child("Moving to the Trash")
+                .child(concat!("Moving to the ", trash!()))
                 .into_any_element();
         }
         if f.moved_bytes > 0 {
@@ -482,7 +482,10 @@ impl Card {
                     div()
                         .text_color(rgb(FG))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(format!("Moved {} to the Trash.", bytes_text(f.moved_bytes))),
+                        .child(format!(
+                            concat!("Moved {} to the ", trash!(), "."),
+                            bytes_text(f.moved_bytes)
+                        )),
                 )
                 .child(div().text_color(muted).child("Empty it to free the space"))
                 .into_any_element();
@@ -564,7 +567,7 @@ impl Card {
                 Button::new("trash")
                     .primary()
                     .small()
-                    .label("Move to Trash")
+                    .label(concat!("Move to ", trash!()))
                     .disabled(!idle || f.picked_bytes() == 0)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.trash_picked();
@@ -808,7 +811,7 @@ impl Card {
             let found = found.clone();
             let (status, color) = match (is_copies, kept, picked) {
                 (true, true, _) => ("Kept", OK),
-                (_, false, true) | (false, _, true) => ("To Trash", WARN),
+                (_, false, true) | (false, _, true) => (concat!("To ", trash!()), WARN),
                 (true, false, false) => ("Spare copy", MUTED),
                 (false, _, false) => ("Stays", MUTED),
             };
@@ -876,9 +879,9 @@ impl Card {
         });
 
         let pick_label = match (&entry.kind, copies.len()) {
-            (Kind::Copies(_), 2) => "Move the spare copy to the Trash",
-            (Kind::Copies(_), _) => "Move the spare copies to the Trash",
-            (Kind::Screenshot(_), _) => "Move it to the Trash",
+            (Kind::Copies(_), 2) => concat!("Move the spare copy to the ", trash!()),
+            (Kind::Copies(_), _) => concat!("Move the spare copies to the ", trash!()),
+            (Kind::Screenshot(_), _) => concat!("Move it to the ", trash!()),
         };
         let idle = !f.busy();
         v_flex()
@@ -1080,7 +1083,7 @@ impl tip::Tip {
                     let how = if k == keep[i] {
                         "Kept"
                     } else if picked[i] {
-                        "To Trash"
+                        concat!("To ", trash!())
                     } else {
                         "Spare copy"
                     };

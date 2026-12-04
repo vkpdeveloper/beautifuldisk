@@ -7,9 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -220,7 +218,7 @@ fn simulators(home: &Path, roots: &Roots) -> Vec<Found> {
     let mut found = Vec::new();
 
     let devices = run_for(
-        Command::new(&xcrun).args(["simctl", "list", "devices", "-j"]),
+        super::command(&xcrun).args(["simctl", "list", "devices", "-j"]),
         WAIT,
     )
     .map_or(Vec::new(), |json| devices(&json));
@@ -278,7 +276,7 @@ fn simulators(home: &Path, roots: &Roots) -> Vec<Found> {
         .as_secs()
         / DAY.as_secs();
     let runtimes = run_for(
-        Command::new(&xcrun).args(["simctl", "runtime", "list", "-j"]),
+        super::command(&xcrun).args(["simctl", "runtime", "list", "-j"]),
         WAIT,
     )
     .map_or(Vec::new(), |json| stale_runtimes(&json, today as i64))
@@ -570,7 +568,7 @@ fn rust(home: &Path, roots: &Roots) -> Option<Found> {
     let toolchains = env_path("RUSTUP_HOME")
         .unwrap_or_else(|| home.join(".rustup"))
         .join("toolchains");
-    let list = run_for(Command::new(&rustup).args(["toolchain", "list"]), WAIT)?;
+    let list = run_for(super::command(&rustup).args(["toolchain", "list"]), WAIT)?;
     let steps = unused_toolchains(&list)
         .into_iter()
         .map(|name| (name, toolchains.join(name)))
@@ -635,7 +633,7 @@ fn python(home: &Path, roots: &Roots) -> Option<Found> {
     }
 
     if let Some(uv) = program(home, "uv")
-        && let Some(dir) = run_for(Command::new(&uv).args(["python", "dir"]), WAIT)
+        && let Some(dir) = run_for(super::command(&uv).args(["python", "dir"]), WAIT)
     {
         let dir = PathBuf::from(dir.trim());
         let installed: Vec<String> = children(&dir).iter().map(|p| name_of(p)).collect();
@@ -1069,12 +1067,30 @@ fn file_path(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(OsString::from_vec(path)))
+    decoded_path(path)
+}
+
+#[cfg(unix)]
+fn decoded_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// Windows URIs spell a drive as /c:/Users/..., which loses its first slash.
+#[cfg(windows)]
+fn decoded_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    let text = String::from_utf8(bytes).ok()?;
+    let drive = text.as_bytes().get(2) == Some(&b':');
+    Some(PathBuf::from(if drive { &text[1..] } else { &text }))
 }
 
 /// Whether `path` is on a disk that isn't plugged in, so the folder may
-/// come back: /Volumes/Disk on macOS, /media/you/Disk or /mnt/disk on Linux.
+/// come back: /Volumes/Disk on macOS, /media/you/Disk or /mnt/disk on Linux,
+/// a drive letter that isn't there on Windows.
 fn unplugged(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.ancestors().last().is_some_and(|drive| !drive.exists());
+    }
     [
         ("/Volumes", 1),
         ("/mnt", 1),
@@ -1104,7 +1120,7 @@ fn hugging_face(home: &Path, roots: &Roots) -> Vec<Found> {
         // Only huggingface_hub 1.x has prune. Asking takes a second, so
         // only when there is something to free.
         let has_prune =
-            || run_for(Command::new(&hf).args(["cache", "prune", "--help"]), WAIT).is_some();
+            || run_for(super::command(&hf).args(["cache", "prune", "--help"]), WAIT).is_some();
         if bytes > 0 && has_prune() {
             let mut args = ["cache", "prune", "--yes", "--cache-dir"]
                 .map(OsString::from)
@@ -1423,6 +1439,7 @@ mod tests {
         assert_eq!(stale[0].bytes, 7_000_000_000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn counts_what_hugging_face_prune_frees() {
         let hub = temp("hf");
