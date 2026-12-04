@@ -11,7 +11,28 @@ cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tag="v$version"
 
+# Usage analytics and feedback are built in only when the PostHog key is
+# set (POSTHOG_HOST is optional). A release must never ship without them.
+if [ -z "$POSTHOG_API_KEY" ]; then
+    echo "POSTHOG_API_KEY is not set. Export it before releasing." >&2
+    exit 1
+fi
+# The key is compiled in, so each binary must contain it.
+has_key() {
+    grep -qF "$POSTHOG_API_KEY" "$1" || {
+        echo "$2 was built without POSTHOG_API_KEY. Rebuild it with the key exported." >&2
+        exit 1
+    }
+}
+if [ -n "$1" ]; then
+    linux_bin=$(mktemp)
+    tar xzf "$1" -O beautifuldisk > "$linux_bin"
+    has_key "$linux_bin" "$1"
+    rm -f "$linux_bin"
+fi
+
 ./bundle.sh --dmg
+has_key "target/release/Beautiful Disk.app/Contents/MacOS/beautifuldisk" "The Mac app"
 feed=target/release/appcast
 rm -rf "$feed"
 mkdir -p "$feed"

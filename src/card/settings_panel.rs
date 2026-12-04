@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Card, LINE, overlay};
+use crate::feedback::Kind;
 use crate::settings::{self, Settings};
 use crate::ui::z;
 
@@ -40,6 +41,28 @@ impl Card {
             }));
         }
         rows.push(toggle("Sound", s.sound, true, |s, on| s.sound = on));
+        rows.push(toggle(
+            "Share anonymous usage data",
+            s.share_usage,
+            true,
+            |s, on| s.share_usage = on,
+        ));
+        rows.push(row(
+            "Send feedback",
+            Button::new("settings-feedback")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronRight)
+                .on_click(|_, _, cx| crate::feedback::open(Kind::Feedback, cx)),
+        ));
+        rows.push(row(
+            "Report a problem",
+            Button::new("settings-problem")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronRight)
+                .on_click(|_, _, cx| crate::feedback::open(Kind::Problem, cx)),
+        ));
 
         let panel = v_flex()
             .w_full()

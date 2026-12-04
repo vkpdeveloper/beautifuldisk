@@ -5,6 +5,9 @@
 #   --dmg   also build "Beautiful Disk.dmg" with the drag-to-install window
 set -e
 cd "$(dirname "$0")"
+# POSTHOG_API_KEY and POSTHOG_HOST, when exported, reach cargo and are
+# compiled in, turning on usage analytics and feedback. Without the key the app sends nothing.
+[ -n "$POSTHOG_API_KEY" ] || echo "POSTHOG_API_KEY is not set: building without analytics or feedback." >&2
 cargo build --release
 out=target/release
 app="$out/Beautiful Disk.app"

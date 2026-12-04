@@ -1,10 +1,12 @@
 mod access;
+mod analytics;
 mod bar;
 mod bulk;
 mod card;
 mod clutter;
 mod disk;
 mod docker;
+mod feedback;
 mod files;
 #[cfg(target_os = "macos")]
 mod fsevents;
@@ -54,6 +56,8 @@ actions!(
         CloseWindow,
         CheckForUpdates,
         ShowSettings,
+        SendFeedback,
+        ReportProblem,
         Dismiss,
         ZoomIn,
         ZoomOut,
@@ -139,6 +143,10 @@ fn main() {
             Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
         });
     let saved = settings::load();
+    // The demo is for recordings, not real use.
+    if !demo {
+        analytics::init(saved.share_usage);
+    }
     let app = application().with_assets(AppAssets);
     // Without a Dock icon from the start, so it never flashes there. GPUI
     // calls this headless on macOS; windows still open as usual.
@@ -154,10 +162,24 @@ fn main() {
     app.run(move |cx| {
         // Read while the launch event is still current.
         #[cfg(target_os = "macos")]
-        let quiet = saved.menu_bar && !demo && settings::launched_at_login();
+        let at_login = !demo && settings::launched_at_login();
         #[cfg(not(target_os = "macos"))]
-        let quiet = false;
+        let at_login = false;
+        let quiet = saved.menu_bar && at_login;
         init(cx);
+        // A launch that waits hidden in the menu bar counts once the user
+        // opens the window, in show_window.
+        if quiet {
+            cx.set_global(OpenedAtLogin);
+        } else {
+            analytics::app_opened(saved.person(), at_login);
+        }
+        // Quitting waits briefly for queued events to go.
+        cx.on_app_quit(|_| {
+            analytics::flush();
+            async {}
+        })
+        .detach();
         Theme::change(ThemeMode::Dark, None, cx);
         // Figtree from Google Fonts, bundled so it looks the same everywhere.
         let fonts = [
@@ -175,6 +197,9 @@ fn main() {
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-,", ShowSettings, None),
             KeyBinding::new("escape", Dismiss, Some("Card")),
+            // The feedback window closes on its own, without quitting.
+            KeyBinding::new("escape", Dismiss, Some("Feedback")),
+            KeyBinding::new("secondary-w", Dismiss, Some("Feedback")),
             // "secondary" is Cmd on macOS and Ctrl on Linux.
             KeyBinding::new("secondary-=", ZoomIn, None),
             KeyBinding::new("secondary-+", ZoomIn, None),
@@ -201,6 +226,8 @@ fn main() {
                 show_settings(cx);
             })
         });
+        cx.on_action(|_: &SendFeedback, cx| feedback::open(feedback::Kind::Feedback, cx));
+        cx.on_action(|_: &ReportProblem, cx| feedback::open(feedback::Kind::Problem, cx));
         cx.on_action(|_: &ZoomIn, cx| ui::change(ui::Change::In, cx));
         cx.on_action(|_: &ZoomOut, cx| ui::change(ui::Change::Out, cx));
         cx.on_action(|_: &ZoomReset, cx| ui::change(ui::Change::Reset, cx));
@@ -210,6 +237,8 @@ fn main() {
             cx.set_menus([Menu::new("Beautiful Disk").items([
                 MenuItem::action("Settings…", ShowSettings),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::action("Send Feedback…", SendFeedback),
+                MenuItem::action("Report a Problem…", ReportProblem),
                 MenuItem::separator(),
                 MenuItem::action("Quit Beautiful Disk", Quit),
             ])]);
@@ -251,6 +280,10 @@ fn main() {
             cx.new(|cx| card::Card::new(demo, autoplay, cx))
         })
         .expect("failed to open window");
+        if quiet {
+            // Its scan runs with nobody looking.
+            card.update(cx, |card, _| card.scan_background = true);
+        }
         cx.set_global(MainWindow { window, card });
         if !quiet {
             cx.activate(true);
@@ -288,8 +321,17 @@ fn close_window(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+/// Launched at login into the menu bar, and the window not opened yet.
+struct OpenedAtLogin;
+
+impl Global for OpenedAtLogin {}
+
 /// Brings the window to the front, showing it again if it was hidden.
 pub fn show_window(cx: &mut App) {
+    if cx.has_global::<OpenedAtLogin>() {
+        cx.remove_global::<OpenedAtLogin>();
+        analytics::app_opened(settings::get(cx).person(), true);
+    }
     if let Some(handle) = main_window(cx) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
     }

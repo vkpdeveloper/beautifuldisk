@@ -13,6 +13,8 @@ rayon = "1.12.0"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# Usage analytics and feedback, posted to PostHog on a background thread.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 # Finder icons, FSEvents, the Full Disk Access helper, the menu bar icon
 # and opening at login.

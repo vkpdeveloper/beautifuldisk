@@ -12,6 +12,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSString;
 
+use crate::feedback::Kind;
 use crate::settings::{self, Settings};
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,8 @@ enum Command {
     Open,
     Rescan,
     Settings,
+    Feedback,
+    Problem,
     MenuBar,
     HideDock,
     OpenAtLogin,
@@ -27,10 +30,12 @@ enum Command {
 }
 
 /// Menu items carry their command as a tag, its index here.
-const COMMANDS: [Command; 8] = [
+const COMMANDS: [Command; 10] = [
     Command::Open,
     Command::Rescan,
     Command::Settings,
+    Command::Feedback,
+    Command::Problem,
     Command::MenuBar,
     Command::HideDock,
     Command::OpenAtLogin,
@@ -82,6 +87,8 @@ fn run(command: Command, cx: &mut App) {
             crate::show_window(cx);
             crate::show_settings(cx);
         }
+        Command::Feedback => crate::feedback::open(Kind::Feedback, cx),
+        Command::Problem => crate::feedback::open(Kind::Problem, cx),
         Command::MenuBar => settings::update(cx, |s| s.menu_bar = !s.menu_bar),
         Command::HideDock => settings::update(cx, |s| s.hide_dock = !s.hide_dock),
         Command::OpenAtLogin => settings::update(cx, |s| s.open_at_login = !s.open_at_login),
@@ -154,6 +161,8 @@ fn menu(settings: Settings, target: &Target, mtm: MainThreadMarker) -> Retained<
     add("Rescan", Command::Rescan, None);
     separator();
     add("Settings…", Command::Settings, None);
+    add("Send Feedback…", Command::Feedback, None);
+    add("Report a Problem…", Command::Problem, None);
     separator();
     add(
         "Show in Menu Bar",

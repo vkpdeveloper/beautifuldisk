@@ -29,13 +29,13 @@ mod tip;
 mod update;
 mod your_files;
 
-const BG: u32 = 0x161618;
-const FG: u32 = 0xededef;
-const MUTED: u32 = 0x8b8b90;
+pub(crate) const BG: u32 = 0x161618;
+pub(crate) const FG: u32 = 0xededef;
+pub(crate) const MUTED: u32 = 0x8b8b90;
 /// Caution: what wasn't cleared, Docker's log warning, data that can't come back.
-const WARN: u32 = 0xe8a84a;
-const LINE: u32 = 0x26262a;
-const OK: u32 = 0x4ccb76;
+pub(crate) const WARN: u32 = 0xe8a84a;
+pub(crate) const LINE: u32 = 0x26262a;
+pub(crate) const OK: u32 = 0x4ccb76;
 
 /// How often the app scans on its own, so the window is fresh when opened.
 const RESCAN_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
@@ -238,6 +238,17 @@ pub struct Card {
     /// Whether the next scan to finish reads Docker and the apps again in
     /// the background: the first one, and every Rescan.
     reload_panels: bool,
+    /// When the current scan started, until it is reported to usage
+    /// analytics.
+    scan_started: Option<Instant>,
+    /// Whether the current scan started with nobody looking: the timed
+    /// rescan, or a launch hidden in the menu bar. Kept apart in usage
+    /// analytics so they don't count as people using the app.
+    pub scan_background: bool,
+    /// The one-time rating prompt: due after the first clear that freed
+    /// space, then shown once that clear has settled on screen.
+    prompt_due: bool,
+    prompt: Option<Entity<crate::feedback::Feedback>>,
     /// Holds keyboard focus so Escape reaches the card.
     focus: FocusHandle,
     /// Which list fills the bottom: the caches, or the user's own files.
@@ -332,6 +343,10 @@ impl Card {
             settings_shown: false,
             last_scan: Instant::now(),
             focus: cx.focus_handle(),
+            scan_started: None,
+            scan_background: false,
+            prompt_due: false,
+            prompt: None,
         };
         if cfg!(not(target_os = "macos")) && !demo {
             card.check_update(cx);
@@ -367,7 +382,10 @@ impl Card {
                         || this.docker.as_ref().is_some_and(|d| d.shown)
                         || this.confirm.is_some();
                     if due && !in_use {
+                        let before = this.last_scan;
                         this.rescan(cx);
+                        // Only if it started: a busy card skips it.
+                        this.scan_background = this.last_scan != before;
                     }
                 });
             }
@@ -397,6 +415,8 @@ impl Card {
         self.progress = Arc::default();
         self.phase = Phase::Scanning;
         self.last_scan = Instant::now();
+        self.scan_started = Some(Instant::now());
+        self.scan_background = false;
         self.report = Report::default();
         self.target = [0.0; 9];
         self.shown = [0.0; 9];
@@ -409,6 +429,9 @@ impl Card {
         self.item_shown.clear();
         self.files = Default::default();
         self.freed = 0;
+        // Gone with the results it followed; unanswered, it counts as dismissed.
+        self.prompt = None;
+        self.prompt_due = false;
         if self.demo {
             disk::demo::scan(self.progress.clone());
         } else {
@@ -427,6 +450,7 @@ impl Card {
                     .timer(Duration::from_millis(50))
                     .await;
                 let waiting = this.update(cx, |this, cx| {
+                    this.report_scan();
                     // Stops once the worker is done: the frame this asks for
                     // takes it from there. A hidden window draws none until
                     // shown, so waiting on the phase would spin all along.
@@ -443,6 +467,26 @@ impl Card {
             }
         })
         .detach();
+    }
+
+    /// Sends `scan_completed` once the worker is done, from a frame or from
+    /// [`Card::watch`]: a hidden window draws no frames until shown.
+    fn report_scan(&mut self) {
+        if self.phase != Phase::Scanning || !self.progress.is_done() {
+            return;
+        }
+        let Some(started) = self.scan_started.take() else {
+            return;
+        };
+        crate::analytics::capture(
+            "scan_completed",
+            crate::analytics::props! {
+                "duration_ms" => started.elapsed().as_millis() as u64,
+                "used_bytes" => self.volume.used,
+                "total_bytes" => self.volume.total,
+                "background" => std::mem::take(&mut self.scan_background),
+            },
+        );
     }
 
     fn clear(&mut self, chosen: Vec<clutter::Chosen>, cx: &mut Context<Self>) {
@@ -520,7 +564,7 @@ impl Card {
 
     /// Samples the worker, eases every animated value toward its target and
     /// says whether another frame is needed.
-    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let dt = self.frame_time();
         if let Some(onboarding) = &mut self.onboarding {
             return onboarding.tick(dt);
@@ -540,6 +584,7 @@ impl Card {
         if self.progress.is_done() {
             match self.phase {
                 Phase::Scanning => {
+                    self.report_scan();
                     self.report = self.progress.report();
                     let known: f64 = self.target.iter().sum();
                     let system = (self.volume.used as f64 - known).max(0.0);
@@ -563,6 +608,9 @@ impl Card {
                     }
                     self.kept = self.progress.kept();
                     self.phase = Phase::Idle;
+                    if self.freed > 0 && !self.demo && crate::feedback::prompt_due() {
+                        self.prompt_due = true;
+                    }
                 }
                 Phase::Idle => {}
             }
@@ -815,6 +863,14 @@ impl Card {
             moving = true;
         } else {
             self.zoom = zoom_to;
+        }
+
+        // Once the clear has settled. Frames come only while the window
+        // shows, so a hidden one waits. The files search below can take
+        // minutes and isn't waited for.
+        if self.prompt_due && !working && !moving && self.particles.is_empty() {
+            self.prompt_due = false;
+            self.prompt = Some(crate::feedback::prompt(window, cx));
         }
 
         if self.files_tick(dt) {
@@ -1701,6 +1757,7 @@ impl Card {
             .flex_1()
             .min_h_0()
             .gap_3()
+            .children(self.prompt.clone())
             .children(self.dev_row(&items, cx))
             .child(body)
             .into_any_element()
@@ -1710,7 +1767,7 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::set_scale(window.scale_factor());
-        self.animating = self.tick(cx);
+        self.animating = self.tick(window, cx);
         if self.animating {
             window.request_animation_frame();
         }

@@ -384,15 +384,39 @@ impl Card {
         f.moved_bytes = 0;
         let demo = self.demo;
         thread::spawn(move || {
+            // Counts and bytes only, for usage analytics.
+            let (mut duplicates, mut duplicate_files, mut screenshots, mut bytes) = (0, 0, 0, 0);
             for (i, paths) in jobs {
-                let moved = if demo {
+                let moved: Vec<_> = if demo {
                     paths.iter().map(|p| (p.clone(), p.clone())).collect()
                 } else {
                     files::trash(paths)
                 };
+                if !moved.is_empty() {
+                    let entry = &found.entries[i];
+                    match entry.kind {
+                        Kind::Copies(_) => {
+                            duplicates += 1;
+                            duplicate_files += moved.len();
+                        }
+                        Kind::Screenshot(_) => screenshots += 1,
+                    }
+                    bytes += entry.bytes;
+                }
                 trashing.done.lock().unwrap().push((i, moved));
             }
             trashing.finished.store(true, Relaxed);
+            if !demo {
+                crate::analytics::capture(
+                    "files_trashed",
+                    crate::analytics::props! {
+                        "duplicates" => duplicates,
+                        "duplicate_files" => duplicate_files,
+                        "screenshots" => screenshots,
+                        "bytes" => bytes,
+                    },
+                );
+            }
         });
     }
 

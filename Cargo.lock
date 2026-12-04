@@ -624,6 +624,7 @@ dependencies = [
  "rusqlite",
  "self_update",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]
