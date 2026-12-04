@@ -34,6 +34,28 @@ pub fn find() -> Option<PathBuf> {
     BINS.into_iter().map(PathBuf::from).find(|p| p.exists())
 }
 
+/// Whether the daemon the CLI at `bin` uses is on this machine. Through a
+/// remote context or DOCKER_HOST, pruning would clear another machine's
+/// images. Reading the context doesn't need the daemon to answer.
+pub fn local(bin: &Path) -> bool {
+    let host = match std::env::var("DOCKER_HOST") {
+        Ok(host) if !host.is_empty() => host,
+        _ => {
+            let args = [
+                "context",
+                "inspect",
+                "--format",
+                "{{.Endpoints.docker.Host}}",
+            ];
+            match docker(bin, &args, 3) {
+                Some(out) => out.trim().to_string(),
+                None => return false,
+            }
+        }
+    };
+    host.starts_with("unix://") || host.starts_with("npipe://")
+}
+
 pub enum State {
     /// The CLI is there but the daemon doesn't answer.
     Stopped,

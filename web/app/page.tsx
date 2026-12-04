@@ -38,7 +38,7 @@ const CLEARS = [
   },
   {
     title: "Simulators and emulators",
-    note: "iOS and Android. Running ones are kept.",
+    note: "iOS and Android, with their caches and unused runtimes. Running ones are kept.",
     logos: ["android"],
     apple: true,
     tone: TEAL,
@@ -74,7 +74,7 @@ const CLEARS = [
   },
   {
     title: "Browsers",
-    note: "Browser caches, and test browsers from Playwright, Cypress and Puppeteer.",
+    note: "Caches, test browsers from Playwright, Cypress and Puppeteer, and site data one site at a time.",
     logos: ["googlechrome"],
     tone: GREEN,
     span: "",
@@ -93,7 +93,7 @@ const CLEARS = [
   },
   {
     title: "Old installers and the Trash",
-    note: "The last few gigabytes nobody remembers.",
+    note: "Plus old toolchains, Xcodes and temp files nobody remembers.",
     tone: PURPLE,
     span: "",
   },

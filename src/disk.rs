@@ -171,10 +171,20 @@ impl Progress {
         self.bytes[Category::System as usize].store(bytes, Relaxed);
     }
 
-    pub(crate) fn remove(&self, category: Category, bytes: u64) {
+    fn take(&self, category: Category, bytes: u64) {
         let _ = self.bytes[category as usize]
             .fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(bytes)));
+    }
+
+    pub(crate) fn remove(&self, category: Category, bytes: u64) {
+        self.take(category, bytes);
         self.freed.fetch_add(bytes, Relaxed);
+    }
+
+    /// Moves `bytes` of `category` to the Trash, which frees nothing yet.
+    pub(crate) fn trash(&self, category: Category, bytes: u64) {
+        self.take(category, bytes);
+        self.add(Category::Trash, bytes);
     }
 
     /// Updates the path shown in the UI without ever blocking a worker.
@@ -234,21 +244,25 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".cache"), Category::Caches),
         (h(".local/share/Trash"), Category::Trash),
     ];
-    for dev in clutter::EXTRA_ROOTS.iter().copied().chain([
-        "Developer",
-        "Projects",
-        ".cargo",
-        ".rustup",
-        ".npm",
-        ".bun",
-        ".gradle",
-        ".m2",
-        ".cocoapods",
-        "Library/pnpm",
-    ]) {
+    for dev in clutter::EXTRA_ROOTS
+        .iter()
+        .chain(clutter::PROJECTS)
+        .copied()
+        .chain([
+            ".cargo",
+            ".rustup",
+            ".npm",
+            ".bun",
+            ".gradle",
+            ".m2",
+            ".cocoapods",
+            "Library/pnpm",
+        ])
+    {
         let path = h(dev);
-        // ~/.cache is already the Caches root on Linux.
-        if roots.iter().all(|(root, _)| *root != path) {
+        // ~/.cache is already the Caches root on Linux. A link to another
+        // folder would count that folder twice.
+        if roots.iter().all(|(root, _)| *root != path) && !path.is_symlink() {
             roots.push((path, Category::Developer));
         }
     }

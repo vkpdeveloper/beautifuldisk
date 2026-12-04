@@ -10,6 +10,7 @@ dither-gpui = "0.1.0"
 gpui-kit = "=0.7.3"
 libc = "0.2.191"
 rayon = "1.12.0"
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 
