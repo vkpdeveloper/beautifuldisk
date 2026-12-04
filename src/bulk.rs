@@ -137,16 +137,16 @@ impl Dir {
                 | libc::ATTR_CMN_DEVID
                 | libc::ATTR_CMN_OBJTYPE,
             volattr: 0,
-            dirattr: 0,
+            dirattr: libc::ATTR_DIR_MOUNTSTATUS,
             fileattr: libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE,
             forkattr: 0,
         };
 
         BUF.with_borrow_mut(|buf| {
             loop {
-                // FSOPT_PACK_INVAL_ATTRS gives every record the same layout:
-                // attributes an entry lacks (file sizes on a directory) are
-                // zero-filled, not omitted.
+                // FSOPT_PACK_INVAL_ATTRS keeps every requested common
+                // attribute in place, but a folder's record holds only folder
+                // attributes and anything else's only file attributes.
                 let count = unsafe {
                     libc::getattrlistbulk(
                         self.fd,
@@ -169,7 +169,8 @@ impl Dir {
                     let len = u32_at(rec, 0) as usize;
                     // Layout, in the kernel's fixed order: u32 length,
                     // attribute_set_t (20 bytes), name attrreference_t, dev_t,
-                    // fsobj_type_t, u32 link count, off_t alloc size.
+                    // fsobj_type_t, then for a folder u32 mount status, and
+                    // for anything else u32 link count and off_t alloc size.
                     let name_ref = 4 + 20;
                     let name_offset = u32_at(rec, name_ref) as i32;
                     let name_len = u32_at(rec, name_ref + 4) as usize;
@@ -177,19 +178,32 @@ impl Dir {
                     // The length includes the trailing NUL.
                     let name = &rec[name_start..name_start + name_len.saturating_sub(1)];
                     let dev = u32_at(rec, 32) as i32;
-                    let kind = match u32_at(rec, 36) {
-                        VREG => Kind::File,
-                        VDIR => Kind::Dir,
-                        VLNK => Kind::Symlink,
-                        _ => Kind::Other,
+                    let (kind, links, size) = match u32_at(rec, 36) {
+                        // A folder with another volume mounted on it reports
+                        // this volume's device, so the scan's device check
+                        // can't catch it. Walking it would read that volume,
+                        // and a network share that stops answering would
+                        // stall the scan for good, so it isn't a folder here.
+                        VDIR if u32_at(rec, 40) & libc::DIR_MNTSTATUS_MNTPOINT != 0 => {
+                            (Kind::Other, 0, 0)
+                        }
+                        VDIR => (Kind::Dir, 0, 0),
+                        vtype => {
+                            let kind = match vtype {
+                                VREG => Kind::File,
+                                VLNK => Kind::Symlink,
+                                _ => Kind::Other,
+                            };
+                            (kind, u32_at(rec, 40), u64_at(rec, 44))
+                        }
                     };
                     f(Entry {
                         name: OsStr::from_bytes(name),
                         kind,
                         // dev_t is signed; sign-extend like std's st_dev conversion.
                         dev: dev as u64,
-                        links: u32_at(rec, 40),
-                        size: u64_at(rec, 44),
+                        links,
+                        size,
                     });
                     record += len;
                 }
@@ -249,5 +263,50 @@ impl Dir {
         }
         unsafe { libc::closedir(dir) };
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::fs;
+
+    fn entries(dir: &Path) -> HashMap<String, (Kind, u32, u64)> {
+        let mut found = HashMap::new();
+        Dir::open(dir)
+            .unwrap()
+            .read(|e| {
+                let name = e.name.to_string_lossy().into_owned();
+                found.insert(name, (e.kind, e.links, e.size));
+            })
+            .unwrap();
+        found
+    }
+
+    #[test]
+    fn reads_files_folders_and_links() {
+        let dir = std::env::temp_dir().join(format!("bd-bulk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("file"), vec![1u8; 100_000]).unwrap();
+        fs::hard_link(dir.join("file"), dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("file", dir.join("sym")).unwrap();
+
+        let found = entries(&dir);
+        let (kind, links, size) = found["file"];
+        assert!(kind == Kind::File && links == 2 && size >= 100_000);
+        assert!(found["sub"] == (Kind::Dir, 0, 0));
+        assert!(found["sym"].0 == Kind::Symlink);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A share that stops answering hung the scan in the read of its root.
+    #[test]
+    fn mount_points_are_not_folders() {
+        let found = entries(Path::new("/"));
+        assert!(found["usr"].0 == Kind::Dir);
+        // devfs is mounted on /dev.
+        assert!(found["dev"].0 == Kind::Other);
     }
 }
