@@ -15,6 +15,7 @@ enum Command {
     Rescan,
     Settings,
     Feedback,
+    Problem,
     Tray,
     OpenAtLogin,
     Sound,
@@ -22,11 +23,12 @@ enum Command {
 }
 
 /// Menu items carry their command's index here as their id.
-const COMMANDS: [Command; 8] = [
+const COMMANDS: [Command; 9] = [
     Command::Open,
     Command::Rescan,
     Command::Settings,
     Command::Feedback,
+    Command::Problem,
     Command::Tray,
     Command::OpenAtLogin,
     Command::Sound,
@@ -61,7 +63,8 @@ fn run(command: Command, cx: &mut App) {
             crate::show_window(cx);
             crate::show_settings(cx);
         }
-        Command::Feedback => crate::feedback::open(cx),
+        Command::Feedback => crate::feedback::open(crate::feedback::Kind::Feedback, cx),
+        Command::Problem => crate::feedback::open(crate::feedback::Kind::Problem, cx),
         Command::Tray => {
             settings::update(cx, |s| s.menu_bar = !s.menu_bar);
             // Without the icon, a hidden window would have no way back.
@@ -140,6 +143,7 @@ fn menu(settings: Settings) -> Menu {
         &separator(),
         &item(Command::Settings, "Settings…"),
         &item(Command::Feedback, "Send Feedback…"),
+        &item(Command::Problem, "Report a Problem…"),
         &separator(),
         &check(
             Command::Tray,
