@@ -148,7 +148,18 @@ fn path() -> PathBuf {
 mod login {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+    /// Only `Beautiful Disk.app` can be a login item. Run from `cargo run`,
+    /// macOS would add the bare build output instead.
+    fn bundled() -> bool {
+        objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some()
+    }
+
     pub fn enabled() -> bool {
+        if !bundled() {
+            return false;
+        }
         // SAFETY: plain ServiceManagement calls with no arguments to uphold.
         let status = unsafe { SMAppService::mainAppService().status() };
         status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval
@@ -156,6 +167,10 @@ mod login {
 
     /// Adds or removes the login item and returns whether it is on now.
     pub fn set(on: bool) -> bool {
+        if !bundled() {
+            eprintln!("open at login needs the bundled app");
+            return false;
+        }
         // SAFETY: as above.
         unsafe {
             let service = SMAppService::mainAppService();
