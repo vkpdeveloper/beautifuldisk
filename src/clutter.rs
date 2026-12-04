@@ -15,6 +15,7 @@ use gpui_kit::Image;
 use rayon::prelude::*;
 
 mod apps;
+mod dev;
 mod leftovers;
 
 use crate::access;
@@ -83,8 +84,30 @@ enum How {
     /// its arguments, and the folders measured before and after to see what
     /// it freed.
     Tool(PathBuf, Vec<OsString>, Vec<PathBuf>),
+    /// Lines that each go their own way, picked one by one.
+    Each(Vec<Step>),
     /// Sample data for `--demo`.
     Demo,
+}
+
+/// One line of [`How::Each`], like a site or a toolchain.
+struct Step {
+    /// The line's name. Unique within the item.
+    what: String,
+    paths: Vec<PathBuf>,
+    bytes: u64,
+    act: Act,
+    /// What happens to it, for the confirmation.
+    how: String,
+}
+
+/// What clearing a [`Step`] does with its paths.
+enum Act {
+    /// Deletes them like any other path.
+    Delete,
+    /// Runs this program with its arguments, which clears them itself. What
+    /// the paths shrink by is what was freed.
+    Run(Vec<OsString>),
 }
 
 impl Item {
@@ -110,7 +133,10 @@ impl Item {
         };
         let rest = targets.split_off(small);
         let first = &rest[0];
-        let parent = Path::new(&first.what).parent();
+        // A plain name, like a site's, has no folder to share.
+        let parent = Path::new(&first.what)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty());
         let shared = parent.filter(|p| rest.iter().all(|t| Path::new(&t.what).starts_with(p)));
         targets.push(Target {
             what: match shared {
@@ -210,6 +236,10 @@ impl Item {
                 self.left(),
                 Vec::new(),
             )],
+            How::Each(steps) => steps
+                .iter()
+                .map(|s| one(s.what.clone(), s.how.clone(), s.bytes, s.paths.clone()))
+                .collect(),
             How::Demo => vec![one(
                 format!("~/demo/{}", self.name),
                 "Sample data, nothing is deleted".into(),
@@ -892,12 +922,21 @@ const CACHES: &[Spec] = &[
 ];
 
 /// An app whose cache breaks if cleared while it runs, and how to spot it
-/// in a process's command line.
+/// in a process's command line. Modules with their own items list theirs
+/// in an `OPEN_APPS` of their own, chained in [`open_app`].
 struct OpenApp {
     name: &'static str,
     /// The items it owns.
     items: &'static [&'static str],
     processes: &'static [&'static str],
+}
+
+/// The app that must be closed for the item named `item` to clear.
+fn open_app(item: &str) -> Option<&'static OpenApp> {
+    [OPEN_APPS, dev::OPEN_APPS]
+        .into_iter()
+        .flatten()
+        .find(|a| a.items.contains(&item))
 }
 
 const OPEN_APPS: &[OpenApp] = &[
@@ -1290,6 +1329,8 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         how: How::Old(vec![(windows, 30 * DAY, bytes)], Vec::new()),
     });
 
+    found.extend(darwin_caches());
+
     let projects: Vec<PathBuf> = PROJECTS.iter().map(|p| home.join(p)).collect();
 
     let mut worktrees = Vec::new();
@@ -1613,6 +1654,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
 
     found.extend(docker());
     found.extend(apps::find(home, &roots));
+    found.extend(dev::find(home, &roots));
     found.extend(leftovers::find(home, &roots));
     found.extend(system_caches());
 
@@ -1626,9 +1668,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     found
         .into_iter()
         .map(|f| Item {
-            app: OPEN_APPS
-                .iter()
-                .find(|a| a.items.contains(&f.name.as_str())),
+            app: open_app(&f.name),
             icon: icons::load(f.icon, f.icon_file.as_deref()),
             name: f.name,
             detail: f.detail,
@@ -1642,6 +1682,75 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
 }
 
 const DAY: Duration = Duration::from_secs(86_400);
+
+/// What apps leave in the user's temp and cache folders under /var/folders:
+/// files nothing used for 3 days, and two caches that only grow, clang's
+/// compiled modules and Quick Look's thumbnails.
+fn darwin_caches() -> Vec<Found> {
+    let dirs = darwin_dirs();
+    let inside = |name: &str| -> Vec<PathBuf> {
+        dirs.iter()
+            .map(|d| d.join(name))
+            .filter(|d| d.is_dir())
+            .collect()
+    };
+    let modules = inside("clang/ModuleCache");
+    let thumbnails = inside("com.apple.quicklook.ThumbnailsAgent");
+    let skip: Vec<PathBuf> = modules.iter().chain(&thumbnails).cloned().collect();
+    let age = 3 * DAY;
+    let temp: Vec<_> = dirs
+        .iter()
+        .map(|d| (d.clone(), age, old_size(d, age, &skip)))
+        .collect();
+    let modules: Vec<_> = modules
+        .into_iter()
+        .map(|d| {
+            let bytes = dir_size(&d);
+            (d, bytes)
+        })
+        .collect();
+    let mut found = vec![
+        Found {
+            name: "Old temp files".into(),
+            detail: "Files apps left in their temp folders, unused for 3 days.".into(),
+            hue: 10.0,
+            icon: Source::File,
+            icon_file: dirs.first().cloned(),
+            category: Category::System,
+            pick: Pick::On,
+            bytes: temp.iter().map(|(_, _, b)| b).sum(),
+            how: How::Old(temp, skip),
+        },
+        Found {
+            name: "Clang module cache".into(),
+            detail: REBUILT.into(),
+            hue: 215.0,
+            icon: XCODE,
+            icon_file: None,
+            category: Category::Developer,
+            pick: Pick::Dev,
+            bytes: modules.iter().map(|(_, b)| b).sum(),
+            how: How::Contents(modules, Vec::new()),
+        },
+    ];
+    // Quick Look keeps its thumbnails in a database it holds open, so it
+    // clears them itself.
+    let qlmanage = PathBuf::from("/usr/bin/qlmanage");
+    if qlmanage.exists() {
+        found.push(Found {
+            name: "Quick Look thumbnails".into(),
+            detail: "Previews Finder made of your files. Made again when shown.".into(),
+            hue: 200.0,
+            icon: Source::App("com.apple.finder", None),
+            icon_file: None,
+            category: Category::System,
+            pick: Pick::On,
+            bytes: thumbnails.iter().map(|d| dir_size(d)).sum(),
+            how: How::Tool(qlmanage, vec!["-r".into(), "cache".into()], thumbnails),
+        });
+    }
+    found
+}
 
 /// Log and crash report folders, with how old a file in each must be to go.
 /// Besides the system's own, apps keep them inside their folders in
@@ -2010,7 +2119,8 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
 /// What clearing may touch. Every deletion goes through `check`, so a
 /// wrong path, a symlink or a mounted disk can never reach system files.
 struct Guard {
-    home: PathBuf,
+    /// The home folder, and on macOS the user's own temp and cache folders.
+    roots: Vec<PathBuf>,
     uid: u32,
 }
 
@@ -2021,20 +2131,22 @@ impl Guard {
         if uid == 0 || !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
             return None;
         }
-        Some(Guard {
-            home: home.to_path_buf(),
-            uid,
-        })
+        let mut roots = vec![home.to_path_buf()];
+        roots.extend(darwin_dirs());
+        Some(Guard { roots, uid })
     }
 
-    /// The disk `path` is on, if it may be deleted: below the home folder,
-    /// reached without a symlinked folder on the way, and owned by the user.
+    /// The disk `path` is on, if it may be deleted: below a root, reached
+    /// without a symlinked folder on the way, and owned by the user.
     fn check(&self, path: &Path) -> Option<u64> {
-        let below = path.strip_prefix(&self.home).ok()?;
+        let (root, below) = self
+            .roots
+            .iter()
+            .find_map(|root| Some((root, path.strip_prefix(root).ok()?)))?;
         if below.as_os_str().is_empty() || below.components().any(|c| c.as_os_str() == "..") {
             return None;
         }
-        let mut folder = self.home.clone();
+        let mut folder = root.clone();
         let mut parts = below.components().peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
@@ -2048,6 +2160,39 @@ impl Guard {
         let md = fs::symlink_metadata(path).ok()?;
         (md.uid() == self.uid).then(|| md.dev())
     }
+}
+
+/// The temp (T) and cache (C) folders macOS gives each user under
+/// /var/folders, resolved past the /var symlink. Only ones that look right
+/// and belong to the user, since clearing may delete inside them.
+#[cfg(target_os = "macos")]
+fn darwin_dirs() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let uid = unsafe { libc::geteuid() };
+    [
+        libc::_CS_DARWIN_USER_TEMP_DIR,
+        libc::_CS_DARWIN_USER_CACHE_DIR,
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        // SAFETY: confstr writes at most `buf.len()` bytes into `buf`.
+        let len = unsafe { libc::confstr(name, buf.as_mut_ptr().cast(), buf.len()) };
+        if len == 0 || len > buf.len() {
+            return None;
+        }
+        let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+        let path = fs::canonicalize(std::ffi::OsStr::from_bytes(path.to_bytes())).ok()?;
+        let named = path.file_name().is_some_and(|n| n == "T" || n == "C");
+        let owned = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+        (path.starts_with("/private/var/folders") && named && owned).then_some(path)
+    })
+    .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn darwin_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Everything a clearing worker needs.
@@ -2248,6 +2393,34 @@ fn run(how: &How, clear: &Clear) {
                 .is_ok_and(|o| o.status.success());
             if ran {
                 freed(before.saturating_sub(size()));
+            }
+        }
+        How::Each(steps) => {
+            for step in steps {
+                // An unticked line leaves out all its paths.
+                if !step.paths.iter().any(|p| clear.wanted(p)) {
+                    continue;
+                }
+                match &step.act {
+                    Act::Delete => step.paths.par_iter().for_each(|p| clear.remove(p)),
+                    Act::Run(line) => {
+                        let Some((program, args)) = line.split_first() else {
+                            continue;
+                        };
+                        let size = || step.paths.iter().map(|p| dir_size(p)).sum::<u64>();
+                        let before = size();
+                        if let Some(first) = step.paths.first() {
+                            progress.show(first);
+                        }
+                        let ran = Command::new(program)
+                            .args(args)
+                            .output()
+                            .is_ok_and(|o| o.status.success());
+                        if ran {
+                            freed(before.saturating_sub(size()));
+                        }
+                    }
+                }
             }
         }
         How::Demo => {}

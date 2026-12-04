@@ -5,8 +5,10 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
 
-use super::{Found, How, Pick, category_of, count, dir_size};
+use super::{DAY, Found, How, Pick, category_of, count, dir_size, run_for};
 use crate::access;
 use crate::disk::Category;
 use crate::icons::{Logo, Source};
@@ -88,7 +90,8 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     }
     found.extend(electron(&supports, &support, category(&support)));
     found.extend(test_profiles(&support, category(&support)));
-    found.extend(agent_versions(home, roots));
+    found.extend(agent_versions(home, &support, roots));
+    found.extend(codex_runtimes(home, roots));
 
     let contents = |paths: Vec<PathBuf>| {
         let paths = sized(paths);
@@ -363,13 +366,15 @@ fn recent(dir: &Path) -> bool {
 
 /// Coding agents that keep every version they updated to. The one in use
 /// and the one before it stay.
-fn agent_versions(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
+fn agent_versions(home: &Path, support: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
+    const CLAUDE: Source = Source::App("com.anthropic.claudefordesktop", Some(Logo::Claude));
+    const CURSOR: Source = Source::App("com.todesktop.230313mzl4w4u92", Some(Logo::Git));
     const AGENTS: &[(&str, &str, &str, Source)] = &[
         (
             "Claude Code",
             ".local/share/claude/versions",
             ".local/bin/claude",
-            Source::App("com.anthropic.claudefordesktop", Some(Logo::Claude)),
+            CLAUDE,
         ),
         (
             "Cursor Agent",
@@ -383,60 +388,164 @@ fn agent_versions(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
             ".local/bin/copilot",
             Source::Logo(Logo::Git),
         ),
+        (
+            "Codex app server",
+            ".codex/packages/app-server-daemon/releases",
+            ".codex/packages/app-server-daemon/current",
+            Source::App("com.openai.codex", Some(Logo::OpenAi)),
+        ),
     ];
     let mut found = Vec::new();
     for (tool, versions, link, icon) in AGENTS {
         let dir = home.join(versions);
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
+        let all = versions_in(&dir);
         // Without a working link to the one in use, keep them all.
         let Ok(active) = fs::canonicalize(home.join(link)) else {
             continue;
         };
-        let mut all: Vec<(PathBuf, std::time::SystemTime)> = entries
-            .flatten()
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
-            .collect();
         let in_use = |p: &Path| fs::canonicalize(p).is_ok_and(|p| active.starts_with(p));
         if !all.iter().any(|(p, _)| in_use(p)) {
             continue;
         }
-        all.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
-        let mut kept_previous = false;
-        let old: Vec<(PathBuf, u64)> = all
-            .into_iter()
-            .filter(|(p, _)| {
-                if in_use(p) {
-                    return false;
-                }
-                if !kept_previous {
-                    kept_previous = true;
-                    return false;
-                }
-                true
-            })
-            .map(|(p, _)| {
-                let bytes = dir_size(&p);
-                (p, bytes)
-            })
+        let old = sized(beyond(all, in_use, 1));
+        found.push(versions_found(
+            tool,
+            "Keeps the one you use and the one before it.",
+            *icon,
+            old,
+            category_of(roots, &dir),
+        ));
+    }
+
+    // Copies apps download for themselves. Which one an app uses isn't
+    // written anywhere we could confirm, so the newest two stay.
+    const BUNDLED: &[(&str, &str, Source, &[&str])] = &[
+        (
+            "Claude Desktop agent",
+            "Downloaded by the Claude app. Keeps the newest two.",
+            CLAUDE,
+            &["Claude/claude-code", "Claude/claude-code-vm"],
+        ),
+        (
+            "Cursor app agent",
+            "Downloaded by the Cursor app. Keeps the newest two.",
+            CURSOR,
+            &[
+                "Cursor/User/globalStorage/anysphere.cursor-agent-worker/agent-cli/.local/share/cursor-agent/versions",
+            ],
+        ),
+    ];
+    for (tool, detail, icon, dirs) in BUNDLED {
+        let old: Vec<PathBuf> = dirs
+            .iter()
+            .flat_map(|dir| beyond(versions_in(&support.join(dir)), |_| false, 2))
             .collect();
-        found.push(Found {
-            name: format!("Old {tool} versions"),
-            detail: format!(
-                "{}. Keeps the one you use and the one before it.",
-                count(old.len(), "version", "versions")
-            ),
-            hue: 25.0,
-            icon: *icon,
-            icon_file: None,
-            category: category_of(roots, &dir),
-            pick: Pick::On,
-            bytes: old.iter().map(|(_, b)| b).sum(),
-            how: How::Paths(old),
-        });
+        found.push(versions_found(
+            tool,
+            detail,
+            *icon,
+            sized(old),
+            category_of(roots, support),
+        ));
     }
     found
+}
+
+fn versions_found(
+    tool: &str,
+    keeps: &str,
+    icon: Source,
+    old: Vec<(PathBuf, u64)>,
+    category: Category,
+) -> Found {
+    Found {
+        name: format!("Old {tool} versions"),
+        detail: format!("{}. {keeps}", count(old.len(), "version", "versions")),
+        hue: 25.0,
+        icon,
+        icon_file: None,
+        category,
+        pick: Pick::On,
+        bytes: old.iter().map(|(_, b)| b).sum(),
+        how: How::Paths(old),
+    }
+}
+
+/// Each version in `dir`, file or folder, with when it last changed. Hidden
+/// entries like .DS_Store are not versions.
+fn versions_in(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .collect()
+}
+
+/// What can go of `all`: everything but the ones in use and the `spare`
+/// newest of the rest.
+fn beyond(
+    mut all: Vec<(PathBuf, SystemTime)>,
+    in_use: impl Fn(&Path) -> bool,
+    spare: usize,
+) -> Vec<PathBuf> {
+    all.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
+    let mut spared = 0;
+    let mut old = Vec::new();
+    for (path, _) in all {
+        if in_use(&path) {
+            continue;
+        }
+        if spared < spare {
+            spared += 1;
+            continue;
+        }
+        old.push(path);
+    }
+    old
+}
+
+/// Codex runtimes whose download never finished: a finished one has a
+/// runtime.json. One touched in the last day may still be downloading.
+fn codex_runtimes(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
+    let dir = home.join(".cache/codex-runtimes");
+    let unfinished: Vec<PathBuf> = children(&dir)
+        .into_iter()
+        .filter(|r| !r.join("runtime.json").exists() && idle_for(r, DAY))
+        .collect();
+    let unfinished = sized(unfinished);
+    vec![Found {
+        name: "Old Codex runtimes".into(),
+        detail: format!(
+            "{} that never finished downloading.",
+            count(unfinished.len(), "runtime", "runtimes")
+        ),
+        hue: 160.0,
+        icon: Source::App("com.openai.codex", Some(Logo::OpenAi)),
+        icon_file: None,
+        category: category_of(roots, &dir),
+        pick: Pick::On,
+        bytes: unfinished.iter().map(|(_, b)| b).sum(),
+        how: How::Paths(unfinished),
+    }]
+}
+
+/// Whether nothing changed in `path`, or directly inside it, for `age`.
+/// Something still being written, like a download, changes in there.
+pub(super) fn idle_for(path: &Path, age: Duration) -> bool {
+    let inside = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok());
+    let newest = fs::symlink_metadata(path)
+        .into_iter()
+        .chain(inside)
+        .filter_map(|md| md.modified().ok())
+        .max();
+    newest.is_some_and(|t| t.elapsed().is_ok_and(|elapsed| elapsed > age))
 }
 
 /// Caches apps keep inside their sandbox containers, outside Library/Caches.
@@ -525,17 +634,68 @@ fn brew() -> Vec<Found> {
         return Vec::new();
     };
     let bytes = old_kegs(prefix).iter().map(|keg| dir_size(keg)).sum();
-    vec![Found {
-        name: "Old Homebrew versions".into(),
-        detail: "Versions Homebrew replaced with newer ones.".into(),
+    let unused = unused_formulae(&brew, prefix);
+    vec![
+        Found {
+            name: "Old Homebrew versions".into(),
+            detail: "Versions Homebrew replaced with newer ones.".into(),
+            hue: 50.0,
+            icon: Source::Logo(Logo::HomeBrew),
+            icon_file: None,
+            category: Category::System,
+            pick: Pick::Dev,
+            bytes,
+            how: How::Run(brew, &["cleanup", "--prune=all"], bytes),
+        },
+        unused,
+    ]
+}
+
+/// Formulae installed only as a dependency of one you have since removed,
+/// which `brew autoremove` uninstalls. Unpicked: you may use one directly.
+fn unused_formulae(brew: &Path, prefix: &Path) -> Found {
+    let out = run_for(
+        Command::new(brew).args(["autoremove", "--dry-run"]),
+        Duration::from_secs(20),
+    )
+    .unwrap_or_default();
+    let names = autoremove_names(&out);
+    let kegs: Vec<PathBuf> = names
+        .iter()
+        .map(|name| prefix.join("Cellar").join(name))
+        .filter(|keg| keg.is_dir())
+        .collect();
+    let listed = match names.len() {
+        0..=3 => names.join(", "),
+        n => format!("{} and {} more", names[..3].join(", "), n - 3),
+    };
+    let reason = if names.len() == 1 {
+        "Installed for something you removed."
+    } else {
+        "Installed for things you removed."
+    };
+    Found {
+        name: "Unused Homebrew packages".into(),
+        detail: format!("{listed}. {reason}"),
         hue: 50.0,
         icon: Source::Logo(Logo::HomeBrew),
         icon_file: None,
         category: Category::System,
-        pick: Pick::Dev,
-        bytes,
-        how: How::Run(brew, &["cleanup", "--prune=all"], bytes),
-    }]
+        pick: Pick::Off,
+        bytes: kegs.iter().map(|keg| dir_size(keg)).sum(),
+        how: How::Tool(brew.to_path_buf(), vec!["autoremove".into()], kegs),
+    }
+}
+
+/// The formulae `brew autoremove --dry-run` lists, one per line under its
+/// "==> Would autoremove" heading. A formula from a tap is listed as
+/// user/tap/name but kept in the Cellar by its name alone.
+fn autoremove_names(out: &str) -> Vec<&str> {
+    out.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("==>") && !line.contains(' '))
+        .map(|line| line.rsplit_once('/').map_or(line, |(_, name)| name))
+        .collect()
 }
 
 /// Installed versions `brew cleanup` removes: all but the one in use, except
@@ -605,5 +765,49 @@ mod tests {
         let old = old_kegs(&prefix);
         fs::remove_dir_all(&prefix).unwrap();
         assert_eq!(old, [prefix.join("Cellar/go/1.21")]);
+    }
+
+    #[test]
+    fn reads_autoremove_output() {
+        let out = "==> Would autoremove 3 unneeded formulae:\n\
+                   python@3.14\n\
+                   openssl@1.1\n\
+                   someone/tap/tool\n";
+        assert_eq!(
+            autoremove_names(out),
+            ["python@3.14", "openssl@1.1", "tool"]
+        );
+        // Nothing to remove prints nothing.
+        assert!(autoremove_names("").is_empty());
+    }
+
+    #[test]
+    fn keeps_the_version_in_use_and_newer_spares() {
+        let dir = std::env::temp_dir().join(format!("bd-versions-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let day = Duration::from_secs(86_400);
+        let now = SystemTime::now();
+        // Oldest first: 1.0 is in use although 1.3 is newer.
+        for (i, version) in ["1.0", "1.1", "1.2", "1.3", ".DS_Store"].iter().enumerate() {
+            let path = dir.join(version);
+            fs::write(&path, "x").unwrap();
+            let when = now - day * (10 - i as u32);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        }
+        let all = versions_in(&dir);
+        let in_use = |p: &Path| p.ends_with("1.0");
+        let mut old = beyond(all.clone(), in_use, 1);
+        old.sort();
+        assert_eq!(old, [dir.join("1.1"), dir.join("1.2")]);
+        // With none known to be in use, the newest two stay.
+        let mut old = beyond(all, |_| false, 2);
+        old.sort();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(old, [dir.join("1.0"), dir.join("1.1")]);
     }
 }
