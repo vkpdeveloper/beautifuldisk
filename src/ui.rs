@@ -11,12 +11,30 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui_kit::component::Theme;
-use gpui_kit::{App, Pixels, Size, px, size};
+use gpui_kit::{App, Pixels, Point, Size, point, px, size};
 
 use crate::disk;
 
 /// The window's size at zoom 1.
 const WINDOW: (f32, f32) = (720.0, 680.0);
+
+/// macOS: the row at the top of the card that the traffic lights sit in,
+/// at zoom 1. The card's own padding is above it.
+pub const LIGHTS_ROW: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
+/// The card's padding at its top (above that row on macOS) and sides, at
+/// zoom 1.
+pub const PAD_TOP: f32 = if cfg!(target_os = "macos") {
+    12.0
+} else {
+    20.0
+};
+pub const PAD_SIDE: f32 = 20.0;
+/// Where content starts under the traffic lights' row, at zoom 1.
+pub const BELOW_LIGHTS: f32 = if cfg!(target_os = "macos") {
+    PAD_TOP + LIGHTS_ROW + 8.0
+} else {
+    PAD_TOP
+};
 const STEP: f32 = 0.1;
 const MIN: f32 = 0.8;
 const MAX: f32 = 2.0;
@@ -82,6 +100,14 @@ pub fn window_size(screen: Size<Pixels>) -> Size<Pixels> {
     )
 }
 
+/// Where the traffic lights go: in line with the card's left edge, centered
+/// in their row. They keep their native size at any zoom.
+pub fn traffic_lights() -> Point<Pixels> {
+    /// The buttons' native height.
+    const LIGHT: f32 = 14.0;
+    point(z(PAD_SIDE), px(s(PAD_TOP + LIGHTS_ROW / 2.0) - LIGHT / 2.0))
+}
+
 pub enum Change {
     In,
     Out,
@@ -112,6 +138,9 @@ pub fn change(change: Change, cx: &mut App) {
     for handle in cx.windows() {
         let _ = handle.update(cx, |_, window, _| {
             window.resize(window_size(screen));
+            // Only macOS has traffic lights.
+            #[cfg(target_os = "macos")]
+            window.set_traffic_light_position(traffic_lights());
             window.refresh();
         });
     }

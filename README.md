@@ -41,6 +41,7 @@ Beautiful Disk is a native desktop app, written in Rust, that scans your whole d
   - Your own things, unpicked and moved to the Trash: WhatsApp and Telegram media, iPhone and iPad backups, Claude Code and Codex chats untouched for a week, old macOS installers and Xcode versions you don't use
 - **Clears it all at once.** Everything you picked goes at the same time, with quiet ticks and a whoosh when it is gone.
 - **Duplicate file finder.** Finds files you have more than one copy of, and screenshots older than three months, in Pictures, Documents, Movies, Desktop and Downloads. Open one to see its copies side by side and pick which to keep. They go to the Trash, with Put back.
+- **Lives in the menu bar (macOS).** Rescans on its own every few hours, so it is ready when you open it. Settings let you hide the Dock icon, open it at login and turn sounds off.
 
 ## Install
 

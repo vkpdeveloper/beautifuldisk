@@ -14,15 +14,17 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 
-# Finder icons, FSEvents and the Full Disk Access helper.
+# Finder icons, FSEvents, the Full Disk Access helper, the menu bar icon
+# and opening at login.
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-core-graphics", "NSApplication", "NSResponder", "NSEvent", "NSView", "NSWindow", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSGraphics"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-core-graphics", "NSApplication", "NSResponder", "NSEvent", "NSView", "NSWindow", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSGraphics", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSButton", "NSControl", "NSCell"] }
 objc2-core-foundation = { version = "0.3.2", features = ["CFArray", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
 objc2-core-services = { version = "0.3.2", default-features = false, features = ["std", "libc", "FSEvents", "dispatch2"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSBundle", "NSFileManager", "NSError", "NSDictionary", "NSGeometry", "NSURL", "NSArray", "NSValue", "NSEnumerator"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSBundle", "NSFileManager", "NSError", "NSDictionary", "NSGeometry", "NSURL", "NSArray", "NSValue", "NSEnumerator", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
+objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 raw-window-handle = "0.6.2"
 
 # Updates from GitHub releases. macOS uses Sparkle, bundled by bundle.sh.

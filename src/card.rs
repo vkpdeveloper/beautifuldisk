@@ -24,6 +24,7 @@ mod confirm;
 mod docker_panel;
 mod onboarding;
 mod scroll;
+mod settings_panel;
 mod tip;
 mod update;
 mod your_files;
@@ -35,6 +36,9 @@ const MUTED: u32 = 0x8b8b90;
 const WARN: u32 = 0xe8a84a;
 const LINE: u32 = 0x26262a;
 const OK: u32 = 0x4ccb76;
+
+/// How often the app scans on its own, so the window is fresh when opened.
+const RESCAN_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// Items under this share of the treemap join the "N more" tile.
 const SMALL: f64 = 0.03;
@@ -239,6 +243,9 @@ pub struct Card {
     /// Which list fills the bottom: the caches, or the user's own files.
     view: View,
     files: your_files::FilesView,
+    settings_shown: bool,
+    /// When the last scan started, so the timed one waits its turn.
+    last_scan: Instant,
     /// Linux: a newer release, once found.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     update: Option<update::Update>,
@@ -322,6 +329,8 @@ impl Card {
             update: None,
             view: View::Caches,
             files: Default::default(),
+            settings_shown: false,
+            last_scan: Instant::now(),
             focus: cx.focus_handle(),
         };
         if cfg!(not(target_os = "macos")) && !demo {
@@ -331,7 +340,52 @@ impl Card {
         if !autoplay && !card.onboard(cx) {
             card.scan(cx);
         }
+        if !demo {
+            card.rescan_now_and_then(cx);
+        }
         card
+    }
+
+    /// Rescans every [`RESCAN_EVERY`], even with the window hidden, so it
+    /// opens fresh. Waits while the user is looking at the window or
+    /// working in it, and counts from the last scan, manual ones too.
+    fn rescan_now_and_then(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Ends with the card.
+            while let Ok(wait) = this.update(cx, |this, _| {
+                RESCAN_EVERY.saturating_sub(this.last_scan.elapsed())
+            }) {
+                // At least a minute, so a busy window is asked again later.
+                cx.background_executor()
+                    .timer(wait.max(Duration::from_secs(60)))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let due = this.last_scan.elapsed() >= RESCAN_EVERY;
+                    let in_use = cx.active_window().is_some()
+                        || this.settings_shown
+                        || this.apps.shown
+                        || this.docker.as_ref().is_some_and(|d| d.shown)
+                        || this.confirm.is_some();
+                    if due && !in_use {
+                        this.rescan(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The Rescan button, the menu bar's Rescan and the timed one. Never
+    /// starts over a scan or a clear still running, or before the first
+    /// launch list is done.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        let busy = self.phase != Phase::Idle && !self.progress.is_done();
+        if busy || self.onboarding.is_some() {
+            return;
+        }
+        self.reload_panels = true;
+        self.scan(cx);
+        cx.notify();
     }
 
     fn scan(&mut self, cx: &mut Context<Self>) {
@@ -342,6 +396,7 @@ impl Card {
         };
         self.progress = Arc::default();
         self.phase = Phase::Scanning;
+        self.last_scan = Instant::now();
         self.report = Report::default();
         self.target = [0.0; 9];
         self.shown = [0.0; 9];
@@ -372,7 +427,10 @@ impl Card {
                     .timer(Duration::from_millis(50))
                     .await;
                 let waiting = this.update(cx, |this, cx| {
-                    let waiting = this.phase != Phase::Idle
+                    // Stops once the worker is done: the frame this asks for
+                    // takes it from there. A hidden window draws none until
+                    // shown, so waiting on the phase would spin all along.
+                    let waiting = (this.phase != Phase::Idle && !this.progress.is_done())
                         || (this.items.is_none() && this.progress.items().is_none());
                     if !this.animating {
                         cx.notify();
@@ -1657,69 +1715,84 @@ impl Render for Card {
             window.request_animation_frame();
         }
         if self.onboarding.is_some() {
-            return self.render_onboarding(cx);
+            return div()
+                .relative()
+                .size_full()
+                .child(self.render_onboarding(cx))
+                .children(self.render_settings(cx))
+                .into_any_element();
         }
         let idle = self.phase == Phase::Idle;
 
-        let header = h_flex()
-            .items_start()
-            .justify_between()
-            .gap_4()
+        let buttons = h_flex()
+            .gap_1()
+            .children(self.update_button(cx))
+            .children(self.docker.is_some().then(|| {
+                Button::new("docker")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Container)
+                    .label("Docker")
+                    .disabled(!idle)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_docker(cx);
+                        cx.notify();
+                    }))
+            }))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(figure(
-                        gb(self.used_shown()),
-                        26.0,
-                        format!("of {} used", capacity(self.volume.total)),
-                        14.0,
-                    ))
-                    .child(div().h(z(18.0)).child(self.status_line())),
+                Button::new("apps")
+                    .ghost()
+                    .small()
+                    .icon(IconName::LayoutGrid)
+                    .label("Apps")
+                    .disabled(!idle)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_apps(cx);
+                        cx.notify();
+                    })),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .children(self.update_button(cx))
-                    .children(self.docker.is_some().then(|| {
-                        Button::new("docker")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Container)
-                            .label("Docker")
-                            .disabled(!idle)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_docker(cx);
-                                cx.notify();
-                            }))
-                    }))
-                    .child(
-                        Button::new("apps")
-                            .ghost()
-                            .small()
-                            .icon(IconName::LayoutGrid)
-                            .label("Apps")
-                            .disabled(!idle)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_apps(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("rescan")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .label("Rescan")
-                            .disabled(!idle)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_panels = true;
-                                this.scan(cx);
-                                cx.notify();
-                            })),
-                    ),
+                Button::new("rescan")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("Rescan")
+                    .disabled(!idle)
+                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+            )
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .tooltip("Settings")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_settings(cx))),
             );
+        let used = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(figure(
+                gb(self.used_shown()),
+                26.0,
+                format!("of {} used", capacity(self.volume.total)),
+                14.0,
+            ))
+            .child(div().h(z(18.0)).child(self.status_line()));
+        // macOS: the buttons share the traffic lights' row, above the figure.
+        let header = if cfg!(target_os = "macos") {
+            v_flex()
+                .gap_2()
+                .child(h_flex().h(z(ui::LIGHTS_ROW)).justify_end().child(buttons))
+                .child(used)
+        } else {
+            h_flex()
+                .items_start()
+                .justify_between()
+                .gap_4()
+                .child(used)
+                .child(buttons)
+        };
 
         let model = self.bar();
         let bar_bounds = self.bar_bounds.clone();
@@ -1814,6 +1887,7 @@ impl Render for Card {
         let confirm = self.render_confirm(cx);
         let apps = self.render_apps(cx);
         let docker = self.render_docker(cx);
+        let settings = self.render_settings(cx);
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }
@@ -1821,7 +1895,9 @@ impl Render for Card {
             .track_focus(&self.focus)
             .key_context("Card")
             .on_action(cx.listener(|this, _: &crate::Dismiss, _, cx| {
-                if this.apps.shown {
+                if this.settings_shown {
+                    this.settings_shown = false;
+                } else if this.apps.shown {
                     this.dismiss_apps(cx);
                 } else if this.docker.as_ref().is_some_and(|d| d.shown) {
                     this.dismiss_docker(cx);
@@ -1836,8 +1912,8 @@ impl Render for Card {
             .bg(rgb(BG))
             .text_color(rgb(FG))
             .text_size(z(13.0))
-            .px_5()
-            .pt_5()
+            .px(z(ui::PAD_SIDE))
+            .pt(z(ui::PAD_TOP))
             .pb_3()
             .gap_4()
             .child(header)
@@ -1848,8 +1924,25 @@ impl Render for Card {
             .children(confirm)
             .children(apps)
             .children(docker)
+            .children(settings)
             .into_any_element()
     }
+}
+
+/// The dimmed layer a panel sits on, over the whole card. On macOS it keeps
+/// clear of the traffic lights.
+fn overlay(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .p_6()
+        .pt(z(24.0 + ui::LIGHTS_ROW))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba((BG << 8) | 0xd8))
+        .occlude()
 }
 
 /// Whether item `i` is set in a [`Progress::cleaning`] mask.

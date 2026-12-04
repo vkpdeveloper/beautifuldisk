@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::docker_panel::size;
 use super::scroll::Scroll;
-use super::{BG, Card, FG, LINE, MUTED, Phase, gb, tilde};
+use super::{BG, Card, FG, LINE, MUTED, Phase, gb, overlay, tilde};
 use crate::clutter::{Chosen, Target};
 use crate::ui::z;
 
@@ -280,20 +280,7 @@ impl Card {
                     ),
             );
 
-        Some(
-            div()
-                .id("confirm")
-                .absolute()
-                .inset_0()
-                .p_6()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba((BG << 8) | 0xd8))
-                .occlude()
-                .child(panel)
-                .into_any_element(),
-        )
+        Some(overlay("confirm").child(panel).into_any_element())
     }
 }
 
