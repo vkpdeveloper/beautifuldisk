@@ -143,7 +143,7 @@ export function Install() {
             <AppleLogo className="size-[18px]" />
             Download for Mac
           </a>
-          <p className="mt-3 text-[13px] text-muted">For Macs with Apple silicon.</p>
+          <p className="mt-3 text-[13px] text-muted">For Apple silicon and Intel Macs, macOS 13 or later.</p>
           <p className="mb-2 mt-8 text-[13px] text-muted">Or install it from Terminal</p>
           <Command text={INSTALL} os="mac" place="hero" quiet />
         </>

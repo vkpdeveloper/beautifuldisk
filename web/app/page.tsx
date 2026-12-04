@@ -112,7 +112,7 @@ const jsonLd = {
       screenshot: `${SITE_URL}/app-poster.jpg`,
       applicationCategory: "UtilitiesApplication",
       operatingSystem: "macOS, Linux",
-      processorRequirements: "Apple silicon on macOS, x86_64 on Linux",
+      processorRequirements: "Apple silicon or Intel on macOS, x86_64 on Linux",
       downloadUrl: DMG,
       installUrl: SITE_URL,
       codeRepository: REPO,

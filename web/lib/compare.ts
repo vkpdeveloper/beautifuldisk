@@ -52,7 +52,7 @@ export const OURS: Tool = {
   cells: {
     price: "Free",
     open: "MIT",
-    mac: "Apple silicon",
+    mac: "Apple silicon and Intel",
     linux: "x86_64",
     kind: "App",
     view: "Bar and treemap",
