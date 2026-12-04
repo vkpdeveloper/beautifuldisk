@@ -184,6 +184,13 @@ jobs:
           echo "$SPARKLE_PRIVATE_KEY" | target/release/sparkle-*/bin/generate_appcast --ed-key-file - \
             --download-url-prefix "https://github.com/${{ github.repository }}/releases/download/$TAG/" dist/feed
 
+      # The DMG and feed, to try before they are published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/feed
+          if-no-files-found: ignore
+
       - name: Publish
         if: env.PUBLISH == 'true'
         run: |
