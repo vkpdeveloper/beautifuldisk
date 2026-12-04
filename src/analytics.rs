@@ -144,12 +144,24 @@ pub fn flush() {
     }
 }
 
-/// The feedback survey in PostHog, an API survey with three questions in
-/// this order: the rating, what to improve, and a problem. Answers are sent
-/// by position (`$survey_response`, `$survey_response_1`,
-/// `$survey_response_2`), which PostHog reads when an answer isn't keyed by
-/// question id, so no question ids are kept here.
+/// The feedback survey in PostHog, an API survey: the app draws the form and
+/// PostHog only stores the answers.
 const SURVEY: &str = "01a24100-9b91-0000-118f-6b327356d71e";
+
+/// The survey's questions as (id, text), copied from PostHog. Answers are
+/// keyed by these ids, so keep them in step with the survey there.
+const RATING_QUESTION: (&str, &str) = (
+    "035c350b-a364-43d0-9ac4-c0f88e1aa6ae",
+    "How likely are you to recommend Beautiful Disk?",
+);
+const IMPROVE_QUESTION: (&str, &str) = (
+    "cd6f1ce0-ecdd-4f39-bc55-33a954cd203e",
+    "What can we do to improve it?",
+);
+const PROBLEM_QUESTION: (&str, &str) = (
+    "869f6ddd-1799-4703-94bc-bf3bbf167791",
+    "Describe the problem",
+);
 
 /// The rating question's scale, as set on the survey. PostHog's number
 /// scales are `0..=10`, `1..=5` and `1..=7`.
@@ -201,22 +213,29 @@ pub fn send_survey(response: &Response) -> bool {
     post(client.key, vec![client.event("survey sent", props)])
 }
 
-/// The answers, keyed by the question's position in the survey.
+/// The answers, keyed by question id, plus the question list PostHog uses
+/// to label them.
 fn answers(response: &Response) -> Props {
+    let questions = [RATING_QUESTION, IMPROVE_QUESTION, PROBLEM_QUESTION]
+        .map(|(id, question)| json!({"id": id, "question": question}));
     let mut props = Props::new();
+    props.insert("$survey_questions".into(), questions.to_vec().into());
     if let Some(rating) = response.rating {
-        // PostHog takes ratings as strings.
-        props.insert("$survey_response".into(), rating.to_string().into());
+        props.insert(response_key(RATING_QUESTION), rating.into());
     }
-    for (key, text) in [
-        ("$survey_response_1", &response.improve),
-        ("$survey_response_2", &response.problem),
+    for (question, text) in [
+        (IMPROVE_QUESTION, &response.improve),
+        (PROBLEM_QUESTION, &response.problem),
     ] {
         if !text.is_empty() {
-            props.insert(key.into(), text.as_str().into());
+            props.insert(response_key(question), text.as_str().into());
         }
     }
     props
+}
+
+fn response_key((id, _): (&str, &str)) -> String {
+    format!("$survey_response_{id}")
 }
 
 /// Whether the one-time rating prompt has been shown on this computer.
@@ -497,24 +516,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_go_by_question_position() {
+    fn answers_go_by_question_id() {
         let feedback = answers(&Response {
             rating: Some(0),
             improve: "Faster scans".into(),
             ..Default::default()
         });
+        assert_eq!(feedback[&response_key(RATING_QUESTION)], json!(0));
         assert_eq!(
-            Value::Object(feedback),
-            json!({"$survey_response": "0", "$survey_response_1": "Faster scans"})
+            feedback[&response_key(IMPROVE_QUESTION)],
+            json!("Faster scans")
         );
+        assert!(!feedback.contains_key(&response_key(PROBLEM_QUESTION)));
+        assert_eq!(feedback["$survey_questions"].as_array().unwrap().len(), 3);
+
         let problem = answers(&Response {
             problem: "It froze".into(),
             ..Default::default()
         });
-        assert_eq!(
-            Value::Object(problem),
-            json!({"$survey_response_2": "It froze"})
-        );
+        assert_eq!(problem[&response_key(PROBLEM_QUESTION)], json!("It froze"));
+        assert!(!problem.contains_key(&response_key(RATING_QUESTION)));
     }
 
     #[test]
