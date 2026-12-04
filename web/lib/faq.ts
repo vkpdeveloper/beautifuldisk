@@ -21,7 +21,7 @@ export const FAQ = [
   },
   {
     q: "How do I install Beautiful Disk on a Mac?",
-    a: `Paste this in Terminal: ${INSTALL}. It installs Beautiful Disk.app in Applications and opens it. You can also download Beautiful-Disk.dmg and drag the app to Applications. It needs a Mac with Apple silicon.`,
+    a: `Paste this in Terminal: ${INSTALL}. It installs Beautiful Disk.app in Applications and opens it. You can also download Beautiful-Disk.dmg and drag the app to Applications. It runs on Apple silicon and Intel Macs with macOS 13 or later.`,
   },
   {
     q: "How do I install Beautiful Disk on Linux?",

@@ -8,7 +8,13 @@ cd "$(dirname "$0")"
 # POSTHOG_API_KEY and POSTHOG_HOST, when exported, reach cargo and are
 # compiled in, turning on usage analytics and feedback. Without the key the app sends nothing.
 [ -n "$POSTHOG_API_KEY" ] || echo "POSTHOG_API_KEY is not set: building without analytics or feedback." >&2
-cargo build --release
+# One universal binary for Apple silicon and Intel Macs, so a single DMG and
+# appcast serve both. Built for the oldest macOS that Info.plist allows.
+# Needs both targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+export MACOSX_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)"
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo build --release --target $target
+done
 out=target/release
 app="$out/Beautiful Disk.app"
 rm -rf "$app"
@@ -17,7 +23,9 @@ cp Info.plist "$app/Contents/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" \
     -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
-cp "$out/beautifuldisk" "$app/Contents/MacOS/"
+lipo -create -output "$app/Contents/MacOS/beautifuldisk" \
+    target/aarch64-apple-darwin/release/beautifuldisk \
+    target/x86_64-apple-darwin/release/beautifuldisk
 
 # App icon: every size macOS asks for, cut from the 1024px master.
 set_dir="$out/AppIcon.iconset"

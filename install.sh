@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Beautiful Disk and opens it:
 #   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh
-# macOS (Apple silicon): the app from the latest DMG, in /Applications.
+# macOS 13 or later: the app from the latest DMG, in /Applications.
 # Linux (x86_64): the binary in ~/.local/bin, with an app menu entry and icon.
 # Running it again updates in place and reopens the app.
 set -eu
@@ -30,6 +30,10 @@ stop_running() {
 }
 
 install_mac() {
+  if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 13 ]; then
+    echo "Beautiful Disk needs macOS 13 or later." >&2
+    exit 1
+  fi
   echo "Downloading Beautiful Disk..."
   curl -fsSL -o "$tmp/Beautiful-Disk.dmg" "$release/Beautiful-Disk.dmg"
   mount="$(hdiutil attach -nobrowse -noautoopen -readonly "$tmp/Beautiful-Disk.dmg" |
@@ -111,8 +115,7 @@ EOF
 }
 
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) install_mac ;;
+  Darwin-*) install_mac ;;
   Linux-x86_64) install_linux ;;
-  Darwin-*) echo "Beautiful Disk needs a Mac with Apple silicon." >&2; exit 1 ;;
-  *) echo "Beautiful Disk runs on Apple silicon Macs and x86_64 Linux." >&2; exit 1 ;;
+  *) echo "Beautiful Disk runs on macOS and x86_64 Linux." >&2; exit 1 ;;
 esac

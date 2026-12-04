@@ -20,7 +20,7 @@ ${DESCRIPTION}
 
 - Price: free. No account, no trial, no paid tier.
 - License: MIT. Source code: ${REPO}
-- Platforms: macOS on Apple silicon, and x86_64 Linux (X11 or Wayland, Vulkan drivers).
+- Platforms: macOS 13 or later on Apple silicon and Intel, and x86_64 Linux (X11 or Wayland, Vulkan drivers).
 - Written in Rust. Scans a whole disk in seconds.
 - Only offers what can be downloaded or built again. Running simulators and emulators, and worktrees with changes, are kept.
 - Your own files go to the Trash with Put back. Chat media, device backups and old agent chats start unpicked and go to the Trash too. Docker volumes and stopped containers are only cleared when you pick them.

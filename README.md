@@ -49,7 +49,7 @@ Beautiful Disk is a native desktop app, written in Rust, that scans your whole d
 curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh
 ```
 
-Works on Macs with Apple silicon and on x86_64 Linux, then opens the app. Run it again to update.
+Works on Macs with Apple silicon or Intel (macOS 13 or later) and on x86_64 Linux, then opens the app. Run it again to update.
 
 - **macOS:** installs `Beautiful Disk.app` in `/Applications`. You can also download [`Beautiful-Disk.dmg`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg) and drag the app to Applications. The app is not notarized yet, so a copy from the DMG is stopped the first time: go to System Settings, Privacy & Security, and click Open Anyway. The Terminal command skips this.
 - **Linux:** installs to `~/.local/bin` with an app menu entry. Needs X11 or Wayland and Vulkan drivers.
@@ -95,7 +95,8 @@ Builds from source send nothing unless `POSTHOG_API_KEY` is set at build time.
 ```sh
 cargo run --release            # run it
 cargo run --release -- --demo  # sample data, deletes nothing
-./bundle.sh --dmg              # Beautiful Disk.app and the DMG in target/release
+rustup target add aarch64-apple-darwin x86_64-apple-darwin  # once, for bundle.sh
+./bundle.sh --dmg              # Beautiful Disk.app and the DMG (Apple silicon and Intel) in target/release
 ./bundle-linux.sh              # on Linux: the release tarball in target/release
 ```
 

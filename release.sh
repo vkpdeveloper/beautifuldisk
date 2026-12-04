@@ -3,9 +3,10 @@
 # version in Cargo.toml first.
 #   ./release.sh [beautiful-disk-linux-x86_64.tar.gz]
 # Build the Linux tarball on Linux with ./bundle-linux.sh first.
-# The Mac app updates through Sparkle: appcast.xml lists the DMG, signed with
-# the Sparkle key in the login keychain (account "beautifuldisk"). Linux
-# copies download the tarball, which holds the beautifuldisk binary.
+# The Mac app, one DMG for Apple silicon and Intel, updates through Sparkle:
+# appcast.xml lists the DMG, signed with the Sparkle key in the login
+# keychain (account "beautifuldisk"). Linux copies download the tarball,
+# which holds the beautifuldisk binary.
 set -e
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -32,7 +33,14 @@ if [ -n "$1" ]; then
 fi
 
 ./bundle.sh --dmg
-has_key "target/release/Beautiful Disk.app/Contents/MacOS/beautifuldisk" "The Mac app"
+# The Mac binary is universal: check the Apple silicon and Intel halves.
+mac_bin="target/release/Beautiful Disk.app/Contents/MacOS/beautifuldisk"
+for arch in arm64 x86_64; do
+    slice=$(mktemp)
+    lipo "$mac_bin" -thin $arch -output "$slice"
+    has_key "$slice" "The Mac app ($arch)"
+    rm -f "$slice"
+done
 feed=target/release/appcast
 rm -rf "$feed"
 mkdir -p "$feed"
