@@ -1,4 +1,5 @@
 mod access;
+mod analytics;
 mod bar;
 mod bulk;
 mod card;
@@ -138,6 +139,10 @@ fn main() {
             let (x, y) = v.split_once(',')?;
             Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
         });
+    // The demo is for recordings, not real use.
+    if !demo {
+        analytics::init();
+    }
     let saved = settings::load();
     let app = application().with_assets(AppAssets);
     // Without a Dock icon from the start, so it never flashes there. GPUI
@@ -158,6 +163,13 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let quiet = false;
         init(cx);
+        analytics::app_opened();
+        // Quitting waits briefly for queued events to go.
+        cx.on_app_quit(|_| {
+            analytics::flush();
+            async {}
+        })
+        .detach();
         Theme::change(ThemeMode::Dark, None, cx);
         // Figtree from Google Fonts, bundled so it looks the same everywhere.
         let fonts = [

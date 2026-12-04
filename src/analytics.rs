@@ -1,0 +1,435 @@
+//! Anonymous usage counts, crash reports and feedback, sent to PostHog.
+//!
+//! Only builds made with `POSTHOG_API_KEY` set send anything. Without it
+//! (development builds, forks) nothing here starts a thread or touches the
+//! network.
+//!
+//! Every event carries a random id made on first launch and the device
+//! details below: app version, system and version, CPU, Mac model or Linux
+//! distribution, and disk size. Never paths, file or folder names, or user
+//! and host names. `$ip` is sent as a placeholder so PostHog doesn't store
+//! the real one, and location lookup is turned off.
+
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use crate::disk;
+
+const KEY: Option<&str> = option_env!("POSTHOG_API_KEY");
+const HOST: Option<&str> = option_env!("POSTHOG_HOST");
+
+/// How long an event waits for others to share its request.
+const BATCH_WAIT: Duration = Duration::from_secs(10);
+const BATCH_MAX: usize = 50;
+/// How long quitting, or a crash, waits for queued events to go.
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
+
+pub type Props = Map<String, Value>;
+
+struct Client {
+    key: &'static str,
+    id: String,
+    device: Props,
+    queue: Mutex<Sender<Message>>,
+}
+
+enum Message {
+    Event(Value),
+    /// Send what is queued now, then say so.
+    Flush(Sender<()>),
+}
+
+static CLIENT: OnceLock<Client> = OnceLock::new();
+/// The "Share anonymous usage data" setting. Feedback goes either way.
+static SHARING: AtomicBool = AtomicBool::new(true);
+
+/// Starts the sender and the crash reporter. Does nothing without a key.
+pub fn init() {
+    let Some(key) = KEY.filter(|key| !key.is_empty()) else {
+        return;
+    };
+    let Some(id) = device_id() else {
+        return;
+    };
+    SHARING.store(saved_sharing(), Relaxed);
+    let (queue, events) = mpsc::channel();
+    let client = Client {
+        key,
+        id,
+        device: device(),
+        queue: Mutex::new(queue),
+    };
+    if CLIENT.set(client).is_err() {
+        return;
+    }
+    thread::Builder::new()
+        .name("analytics".into())
+        .spawn(move || send_loop(key, events))
+        .ok();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report_panic(info);
+        previous(info);
+    }));
+}
+
+/// Whether this build can send anything at all.
+pub fn available() -> bool {
+    CLIENT.get().is_some()
+}
+
+pub fn sharing() -> bool {
+    SHARING.load(Relaxed)
+}
+
+fn saved_sharing() -> bool {
+    fs::read_to_string(dir().join("share-usage")).map_or(true, |s| s.trim() != "off")
+}
+
+/// Queues `event`. Returns at once; sending happens on its own thread, and
+/// a failed send is dropped.
+pub fn capture(event: &str, props: Props) {
+    let Some(client) = CLIENT.get().filter(|_| sharing()) else {
+        return;
+    };
+    let event = client.event(event, props);
+    let _ = client.queue.lock().unwrap().send(Message::Event(event));
+}
+
+/// The launch event. Also sets the device details on the person, so people
+/// can be counted by system or model.
+pub fn app_opened() {
+    let Some(client) = CLIENT.get() else {
+        return;
+    };
+    let mut props = Props::new();
+    props.insert("$set".into(), client.device.clone().into());
+    capture("app_opened", props);
+}
+
+/// Sends what is queued and waits for it, up to [`FLUSH_WAIT`].
+pub fn flush() {
+    let Some(client) = CLIENT.get() else {
+        return;
+    };
+    let (done, wait) = mpsc::channel();
+    // try_lock: a panic while the queue is locked must not deadlock here.
+    let Ok(queue) = client.queue.try_lock() else {
+        return;
+    };
+    if queue.send(Message::Flush(done)).is_ok() {
+        drop(queue);
+        let _ = wait.recv_timeout(FLUSH_WAIT);
+    }
+}
+
+/// Sends `message` as feedback right away, even with usage data off.
+/// Blocks, so call it off the UI thread. False if it didn't go.
+pub fn send_feedback(message: &str) -> bool {
+    let Some(client) = CLIENT.get() else {
+        return false;
+    };
+    let mut props = Props::new();
+    props.insert("message".into(), message.into());
+    post(client.key, vec![client.event("feedback_sent", props)])
+}
+
+impl Client {
+    fn event(&self, event: &str, props: Props) -> Value {
+        let mut properties = self.device.clone();
+        properties.extend(props);
+        properties.insert("$lib".into(), "beautifuldisk".into());
+        // A placeholder, so PostHog keeps it instead of the request's address.
+        properties.insert("$ip".into(), "0.0.0.0".into());
+        properties.insert("$geoip_disable".into(), true.into());
+        json!({
+            "event": event,
+            "distinct_id": self.id,
+            "timestamp": now_utc(),
+            "properties": properties,
+        })
+    }
+}
+
+fn send_loop(key: &'static str, events: Receiver<Message>) {
+    let mut batch = Vec::new();
+    let mut deadline: Option<Instant> = None;
+    loop {
+        let message = match deadline {
+            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(at) => events.recv_timeout(at.saturating_duration_since(Instant::now())),
+        };
+        match message {
+            Ok(Message::Event(event)) => {
+                batch.push(event);
+                deadline.get_or_insert_with(|| Instant::now() + BATCH_WAIT);
+                if batch.len() < BATCH_MAX {
+                    continue;
+                }
+            }
+            Ok(Message::Flush(done)) => {
+                if !batch.is_empty() {
+                    post(key, std::mem::take(&mut batch));
+                }
+                deadline = None;
+                let _ = done.send(());
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        post(key, std::mem::take(&mut batch));
+        deadline = None;
+    }
+}
+
+fn post(key: &str, batch: Vec<Value>) -> bool {
+    let body = json!({ "api_key": key, "batch": batch }).to_string();
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .new_agent();
+    agent
+        .post(format!("{}/batch/", host().trim_end_matches('/')))
+        .header("Content-Type", "application/json")
+        .send(&body)
+        .is_ok()
+}
+
+fn host() -> &'static str {
+    HOST.filter(|host| !host.is_empty())
+        .unwrap_or("https://us.i.posthog.com")
+}
+
+/// A PostHog error tracking event for a panic, sent before the app goes.
+fn report_panic(info: &std::panic::PanicHookInfo) {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into());
+    let frames: Vec<Value> = info
+        .location()
+        .map(|at| {
+            let file = source_file(at.file());
+            json!({
+                "platform": "custom",
+                "lang": "rust",
+                "function": "panic",
+                "filename": file,
+                "lineno": at.line(),
+                "colno": at.column(),
+                "in_app": file.starts_with("src/"),
+                "resolved": true,
+            })
+        })
+        .into_iter()
+        .collect();
+    let mut props = Props::new();
+    props.insert(
+        "$exception_list".into(),
+        json!([{
+            "type": "panic",
+            "value": scrub(&message, &disk::home().to_string_lossy()),
+            "mechanism": { "type": "generic", "handled": false },
+            "stacktrace": { "type": "raw", "frames": frames },
+        }]),
+    );
+    props.insert("$exception_level".into(), "fatal".into());
+    capture("$exception", props);
+    flush();
+}
+
+/// Puts `~` in place of the home folder, so a path in a message doesn't
+/// carry the user's name.
+fn scrub(text: &str, home: &str) -> String {
+    if home.len() < 2 {
+        return text.to_string();
+    }
+    text.replace(home, "~")
+}
+
+/// A panic's source file without the build machine's folders: `src/x.rs`
+/// for this app, `crate-1.0/src/x.rs` for a dependency.
+fn source_file(file: &str) -> &str {
+    match file.find("/registry/src/") {
+        Some(at) => {
+            let rest = &file[at + "/registry/src/".len()..];
+            // Skip the registry's own folder, like "index.crates.io-1949cf8c6b5b557f".
+            rest.split_once('/').map_or(rest, |(_, path)| path)
+        }
+        None => file,
+    }
+}
+
+/// Where the id and the sharing setting are kept, next to the saved zoom.
+fn dir() -> PathBuf {
+    let home = disk::home();
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/beautifuldisk")
+    } else {
+        home.join(".config/beautifuldisk")
+    }
+}
+
+/// A random id made once and kept. Never derived from the machine.
+fn device_id() -> Option<String> {
+    let path = dir().join("analytics-id");
+    if let Ok(id) = fs::read_to_string(&path) {
+        let id = id.trim();
+        if id.len() == 36 {
+            return Some(id.to_string());
+        }
+    }
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .ok()?;
+    let id = uuid_v4(bytes);
+    fs::create_dir_all(dir()).ok()?;
+    fs::write(&path, format!("{id}\n")).ok()?;
+    Some(id)
+}
+
+fn uuid_v4(mut b: [u8; 16]) -> String {
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Sent with every event, and set on the person on launch.
+fn device() -> Props {
+    let mut props = Props::new();
+    props.insert("$app_version".into(), env!("CARGO_PKG_VERSION").into());
+    props.insert("arch".into(), std::env::consts::ARCH.into());
+    props.insert("disk_total_bytes".into(), disk::volume().total.into());
+    #[cfg(target_os = "macos")]
+    {
+        props.insert("$os".into(), "macOS".into());
+        if let Some(version) = sysctl("kern.osproductversion") {
+            props.insert("$os_version".into(), version.into());
+        }
+        if let Some(model) = sysctl("hw.model") {
+            props.insert("mac_model".into(), model.into());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        props.insert("$os".into(), "Linux".into());
+        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let field = |key: &str| {
+            release.lines().find_map(|line| {
+                let value = line.strip_prefix(key)?.strip_prefix('=')?;
+                Some(value.trim_matches('"').to_string())
+            })
+        };
+        if let Some(version) = field("VERSION_ID") {
+            props.insert("$os_version".into(), version.into());
+        }
+        if let Some(name) = field("NAME") {
+            props.insert("linux_distro".into(), name.into());
+        }
+    }
+    props
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: sysctlbyname writes at most `len` bytes into `buf`.
+    let found = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if found != 0 {
+        return None;
+    }
+    let text = std::ffi::CStr::from_bytes_until_nul(&buf[..len]).ok()?;
+    Some(text.to_string_lossy().into_owned())
+}
+
+/// UTC time like "2026-12-04T10:02:03Z".
+fn now_utc() -> String {
+    // SAFETY: gmtime_r and strftime write only into the buffers given.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&t, &mut tm);
+        let mut buf = [0u8; 32];
+        let n = libc::strftime(
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            c"%Y-%m-%dT%H:%M:%SZ".as_ptr(),
+            &tm,
+        );
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+}
+
+/// Builds [`Props`] from `key => value` pairs.
+macro_rules! props {
+    ($($key:literal => $value:expr),* $(,)?) => {{
+        #[allow(unused_mut)]
+        let mut props = $crate::analytics::Props::new();
+        $(props.insert($key.into(), ::serde_json::json!($value));)*
+        props
+    }};
+}
+pub(crate) use props;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrubs_the_home_folder() {
+        let message = "could not read /Users/sam/Projects/secret/file.txt";
+        assert_eq!(
+            scrub(message, "/Users/sam"),
+            "could not read ~/Projects/secret/file.txt"
+        );
+    }
+
+    #[test]
+    fn source_files_drop_the_build_machine() {
+        assert_eq!(source_file("src/card.rs"), "src/card.rs");
+        assert_eq!(
+            source_file(
+                "/Users/sam/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.9/src/app.rs"
+            ),
+            "gpui-pre-0.3.9/src/app.rs"
+        );
+    }
+
+    #[test]
+    fn ids_are_version_4_uuids() {
+        let id = uuid_v4([0xff; 16]);
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+    }
+}

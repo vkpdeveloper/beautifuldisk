@@ -21,6 +21,7 @@ mod personal;
 mod sites;
 
 use crate::access;
+use crate::analytics;
 use crate::disk::{self, Category, Progress};
 use crate::history;
 use crate::icons::{self, Logo, Source};
@@ -2076,10 +2077,13 @@ impl Chosen {
 pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>, demo: bool) {
     progress.start_cleaning();
     std::thread::spawn(move || {
+        // What each item freed, for usage analytics. Names come from this
+        // file's fixed list, never from paths.
+        let cleared = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for chosen in chosen {
                 let i = chosen.item;
-                let (item, progress) = (&items[i], &*progress);
+                let (item, progress, cleared) = (&items[i], &*progress, &cleared);
                 scope.spawn(move || {
                     progress.set_cleaning(i, true);
                     let take = |bytes: u64| {
@@ -2128,11 +2132,28 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                     if !demo {
                         history::record(item, before - item.left(), open.map(|a| a.name));
                     }
+                    cleared.lock().unwrap().push(serde_json::json!({
+                        "name": item.name,
+                        "category": item.category.name(),
+                        "bytes": before - item.left(),
+                    }));
                     progress.set_cleaning(i, false);
                 });
             }
         });
         progress.finish_cleaning();
+        if !demo {
+            let cleared = cleared.into_inner().unwrap();
+            let total: u64 = cleared.iter().filter_map(|c| c["bytes"].as_u64()).sum();
+            analytics::capture(
+                "clear_completed",
+                analytics::props! {
+                    "items" => cleared,
+                    "item_count" => cleared.len(),
+                    "total_bytes" => total,
+                },
+            );
+        }
     });
 }
 

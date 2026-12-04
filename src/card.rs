@@ -238,6 +238,8 @@ pub struct Card {
     /// Whether the next scan to finish reads Docker and the apps again in
     /// the background: the first one, and every Rescan.
     reload_panels: bool,
+    /// When the current scan started, for usage analytics.
+    scan_started: Instant,
     /// Holds keyboard focus so Escape reaches the card.
     focus: FocusHandle,
     /// Which list fills the bottom: the caches, or the user's own files.
@@ -332,6 +334,7 @@ impl Card {
             settings_shown: false,
             last_scan: Instant::now(),
             focus: cx.focus_handle(),
+            scan_started: Instant::now(),
         };
         if cfg!(not(target_os = "macos")) && !demo {
             card.check_update(cx);
@@ -397,6 +400,7 @@ impl Card {
         self.progress = Arc::default();
         self.phase = Phase::Scanning;
         self.last_scan = Instant::now();
+        self.scan_started = Instant::now();
         self.report = Report::default();
         self.target = [0.0; 9];
         self.shown = [0.0; 9];
@@ -546,6 +550,15 @@ impl Card {
                     self.target[Category::System as usize] = system;
                     self.progress.set_system(system as u64);
                     self.phase = Phase::Idle;
+                    crate::analytics::capture(
+                        "scan_completed",
+                        crate::analytics::props! {
+                            "duration_ms" => self.scan_started.elapsed().as_millis() as u64,
+                            "used_bytes" => self.volume.used,
+                            "total_bytes" => self.volume.total,
+                            "background" => false,
+                        },
+                    );
                     // After the scan, so the reads don't compete with it.
                     if std::mem::take(&mut self.reload_panels) {
                         self.load_apps(cx);
