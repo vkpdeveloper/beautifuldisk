@@ -1,0 +1,197 @@
+# Builds every release file at once on its own runner, then publishes the
+# GitHub release that installed copies update from.
+# To release: bump the version in Cargo.toml and merge it into main. A push to
+# main whose version has no tag yet publishes it; every other push to main
+# builds everything without publishing, which checks the build and keeps the
+# caches warm so the next release starts from compiled dependencies.
+# Rerun a failed release with "Run workflow" on main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "launch-video/**", "assets/readme/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Compiled into every binary: usage analytics and feedback.
+  POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Publishing $tag"
+          fi
+
+  # Apple silicon and Intel build side by side, and lipo joins them later.
+  mac:
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: |
+          export MACOSX_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)"
+          cargo build --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/beautifuldisk
+
+  # The oldest Ubuntu runner, so the binary needs only an older glibc and
+  # runs on more distributions.
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ./bundle-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/release/beautiful-disk-linux-x86_64.tar.gz
+
+  windows:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x86_64
+          - target: aarch64-pc-windows-msvc
+            arch: aarch64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      # The exe sits at the root of the zip, where the updater looks for it.
+      - run: Compress-Archive -Path target/${{ matrix.target }}/release/beautifuldisk.exe -DestinationPath beautiful-disk-windows-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: beautiful-disk-windows-${{ matrix.arch }}.zip
+
+  # Runs on every push too, so the DMG, signing and checks are tried before
+  # they matter. Only the last step depends on publishing.
+  release:
+    needs: [check, mac, linux, windows]
+    runs-on: macos-15
+    permissions:
+      contents: write
+    env:
+      PUBLISH: ${{ needs.check.outputs.publish }}
+      TAG: ${{ needs.check.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Put the Mac binaries where bundle.sh looks
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            mkdir -p target/$target/release
+            mv dist/mac-$target/beautifuldisk target/$target/release/
+            chmod +x target/$target/release/beautifuldisk
+          done
+
+      # The same certificate signs every release: macOS ties Full Disk Access
+      # to it, so a different one makes every update ask for access again.
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ]; then
+            [ "$PUBLISH" = true ] && { echo "MACOS_CERTIFICATE is not set." >&2; exit 1; }
+            echo "No signing certificate: the app gets a throwaway signature."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -p codesigning "$keychain" | grep -q '"Beautiful Disk Signing"'
+
+      - run: ./bundle.sh --dmg --prebuilt
+
+      # The key is compiled in, so each binary must contain it.
+      - name: Check every binary has the PostHog key
+        run: |
+          [ -n "$POSTHOG_API_KEY" ] || { echo "POSTHOG_API_KEY is not set." >&2; exit 1; }
+          check() { grep -qF "$POSTHOG_API_KEY" "$1" || { echo "$2 was built without POSTHOG_API_KEY." >&2; exit 1; }; }
+          bin="$RUNNER_TEMP/bin"
+          for arch in arm64 x86_64; do
+            lipo "target/release/Beautiful Disk.app/Contents/MacOS/beautifuldisk" -thin $arch -output "$bin"
+            check "$bin" "The Mac app ($arch)"
+          done
+          tar xzf dist/linux/beautiful-disk-linux-x86_64.tar.gz -O beautifuldisk > "$bin"
+          check "$bin" Linux
+          for zip in dist/windows-*/*.zip; do
+            unzip -p "$zip" beautifuldisk.exe > "$bin"
+            check "$bin" "$zip"
+          done
+
+      # Sparkle finds updates in appcast.xml, signed with the private key that
+      # matches SUPublicEDKey in Info.plist.
+      - name: Make the update feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            [ "$PUBLISH" = true ] && { echo "SPARKLE_PRIVATE_KEY is not set." >&2; exit 1; }
+            echo "No Sparkle key: skipping the update feed."
+            exit 0
+          fi
+          mkdir -p dist/feed
+          cp "target/release/Beautiful Disk.dmg" dist/feed/Beautiful-Disk.dmg
+          echo "$SPARKLE_PRIVATE_KEY" | target/release/sparkle-*/bin/generate_appcast --ed-key-file - \
+            --download-url-prefix "https://github.com/${{ github.repository }}/releases/download/$TAG/" dist/feed
+
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        run: |
+          # The README links the launch video from the latest release.
+          gh release download --pattern beautiful-disk-launch.mp4 --dir dist || true
+          gh release create "$TAG" dist/feed/Beautiful-Disk.dmg dist/feed/appcast.xml \
+            dist/linux/*.tar.gz dist/windows-*/*.zip $(ls dist/beautiful-disk-launch.mp4 2>/dev/null) \
+            --target "$GITHUB_SHA" --title "Beautiful Disk ${TAG#v}" --generate-notes
