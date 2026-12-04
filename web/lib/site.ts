@@ -2,6 +2,13 @@ export const REPO = "https://github.com/vkpdeveloper/beautifuldisk";
 export const DMG = `${REPO}/releases/latest/download/Beautiful-Disk.dmg`;
 export const INSTALL =
   "curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.sh | sh";
+export const SETUP_EXE = `${REPO}/releases/latest/download/Beautiful-Disk-Setup.exe`;
+export const WINDOWS_INSTALL =
+  "irm https://raw.githubusercontent.com/vkpdeveloper/beautifuldisk/main/install.ps1 | iex";
+export const WINDOWS_ZIPS = {
+  x64: `${REPO}/releases/latest/download/beautiful-disk-windows-x86_64.zip`,
+  arm: `${REPO}/releases/latest/download/beautiful-disk-windows-aarch64.zip`,
+};
 export const UNBLOCK = 'xattr -dr com.apple.quarantine "/Applications/Beautiful Disk.app"';
 
 export const LAUNCH_VIDEO = "https://www.youtube.com/watch?v=Q8C3hQjBE50";
@@ -17,7 +24,7 @@ export const SHARE_IMAGES = {
 } as const;
 export const TAGLINE = "See what fills your disk, then clear what your tools left behind.";
 export const DESCRIPTION =
-  "Beautiful Disk is a free, open source disk cleaner for macOS and Linux. It scans your disk in seconds, shows what fills it, and clears node_modules, Xcode build data, simulators, Docker build cache, package caches and duplicate files.";
+  "Beautiful Disk is a free, open source disk cleaner for macOS, Windows and Linux. It scans your disk in seconds, shows what fills it, and clears node_modules, Xcode build data, simulators, Docker build cache, package caches and duplicate files.";
 
 // Set NEXT_PUBLIC_SITE_URL once the site has its own domain. Until then
 // Vercel's production URL is used for canonical links and share images.

@@ -1,6 +1,6 @@
 import { Install } from "@/components/install";
 import { JsonLd } from "@/components/json-ld";
-import { AppleLogo, GitHubLogo, LinuxLogo } from "@/components/logos";
+import { AppleLogo, GitHubLogo, LinuxLogo, WindowsLogo } from "@/components/logos";
 import { Tour } from "@/components/tour";
 import { FAQ } from "@/lib/faq";
 import { GUIDES } from "@/lib/guides";
@@ -111,8 +111,8 @@ const jsonLd = {
       image: `${SITE_URL}/opengraph-image.png`,
       screenshot: `${SITE_URL}/app-poster.jpg`,
       applicationCategory: "UtilitiesApplication",
-      operatingSystem: "macOS, Linux",
-      processorRequirements: "Apple silicon or Intel on macOS, x86_64 on Linux",
+      operatingSystem: "macOS, Windows 10, Windows 11, Linux",
+      processorRequirements: "Apple silicon or Intel on macOS, x64 or Arm on Windows, x86_64 on Linux",
       downloadUrl: DMG,
       installUrl: SITE_URL,
       codeRepository: REPO,
@@ -175,6 +175,11 @@ export default function Home() {
             <span className="whitespace-nowrap text-fg">
               <AppleLogo className="mb-1 mr-1 inline size-4" />
               macOS
+            </span>
+            ,{" "}
+            <span className="whitespace-nowrap text-fg">
+              <WindowsLogo className="mb-1 mr-1 inline size-3.5" />
+              Windows
             </span>{" "}
             and{" "}
             <span className="whitespace-nowrap text-fg">

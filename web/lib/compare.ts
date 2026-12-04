@@ -58,7 +58,7 @@ export const OURS: Tool = {
     view: "Bar and treemap",
     dev: "node_modules, Xcode, simulators, Docker, 50+ caches",
     duplicates: true,
-    apps: true,
+    apps: "macOS and Linux",
   },
   chips: [],
   good: "",
@@ -110,7 +110,7 @@ export const RIVALS: Tool[] = [
     },
     chips: ["Paid", "macOS", "7-day trial"],
     good: "An all-in-one Mac cleaner: system junk including Xcode data, a bubble map of your storage, duplicates and similar photos, app removal, and malware and speed tools. A separate free CLI, in beta, clears node_modules, Docker and package caches.",
-    differs: "CleanMyMac is paid and closed source, and its developer cleanup is split between the app and a beta CLI. Beautiful Disk does that cleanup in one free, open source app, on Linux too.",
+    differs: "CleanMyMac is paid and closed source, and its developer cleanup is split between the app and a beta CLI. Beautiful Disk does that cleanup in one free, open source app, on Windows and Linux too.",
     sources: [
       "https://macpaw.com/cleanmymac",
       "https://cleanmymac.com/blog/is-cleanmymac-safe",
@@ -295,7 +295,7 @@ export const COMPARE_FAQ = [
   },
   {
     q: "Beautiful Disk or DaisyDisk?",
-    a: "DaisyDisk is a polished, paid disk map for any Mac user, and you choose what to delete. Beautiful Disk is free, also runs on Linux, and finds what is safe to clear for you, especially developer caches and build output. It also finds duplicates, which DaisyDisk's own FAQ says it does not plan to do.",
+    a: "DaisyDisk is a polished, paid disk map for any Mac user, and you choose what to delete. Beautiful Disk is free, also runs on Windows and Linux, and finds what is safe to clear for you, especially developer caches and build output. It also finds duplicates, which DaisyDisk's own FAQ says it does not plan to do.",
   },
   {
     q: "Is there a free alternative to DaisyDisk?",

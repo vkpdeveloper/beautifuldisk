@@ -11,7 +11,7 @@ const figtree = Figtree({ variable: "--font-figtree", subsets: ["latin"] });
 
 const GTM_ID = "GTM-P2JD4DSC";
 
-const title = `${NAME}: free, open source disk cleaner for Mac and Linux`;
+const title = `${NAME}: free, open source disk cleaner for Mac, Windows and Linux`;
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -22,6 +22,7 @@ export const metadata: Metadata = {
   keywords: [
     "disk cleaner",
     "free disk cleaner for Mac",
+    "free disk cleaner for Windows",
     "disk space analyzer",
     "clean node_modules",
     "clear Xcode derived data",
@@ -41,13 +42,13 @@ export const metadata: Metadata = {
     url: "/",
     siteName: NAME,
     title,
-    description: TAGLINE + " Free and open source, for macOS and Linux.",
+    description: TAGLINE + " Free and open source, for macOS, Windows and Linux.",
     locale: "en_US",
   },
   twitter: {
     card: "summary_large_image",
     title,
-    description: TAGLINE + " Free and open source, for macOS and Linux.",
+    description: TAGLINE + " Free and open source, for macOS, Windows and Linux.",
   },
   robots: {
     index: true,

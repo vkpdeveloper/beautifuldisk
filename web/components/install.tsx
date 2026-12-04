@@ -1,18 +1,18 @@
 "use client";
 
 import { useRef, useState, useSyncExternalStore } from "react";
-import { DMG, INSTALL, REPO } from "@/lib/site";
+import { DMG, INSTALL, REPO, SETUP_EXE, WINDOWS_INSTALL, WINDOWS_ZIPS } from "@/lib/site";
 import { tick, whoosh } from "@/lib/sound";
-import { track } from "@/lib/track";
-import { AppleLogo, GitHubLogo, LinuxLogo } from "./logos";
-
-type Os = "mac" | "linux";
+import { track, type Os } from "@/lib/track";
+import { AppleLogo, GitHubLogo, LinuxLogo, WindowsLogo } from "./logos";
 
 const never = () => () => {};
-const detect = (): Os =>
-  /Linux|X11|CrOS/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
-    ? "linux"
-    : "mac";
+const detect = (): Os => {
+  const agent = navigator.userAgent;
+  if (/Windows NT/.test(agent)) return "windows";
+  if (/Linux|X11|CrOS/.test(agent) && !/Android/.test(agent)) return "linux";
+  return "mac";
+};
 
 function Command({ text, os, place, quiet }: {
   text: string;
@@ -25,7 +25,7 @@ function Command({ text, os, place, quiet }: {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line bg-panel p-1.5 pl-4">
       <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-1.5 text-left font-mono text-[13px] text-fg [scrollbar-width:none]">
-        <span className="select-none text-muted">$ </span>
+        <span className="select-none text-muted">{os === "windows" ? "PS> " : "$ "}</span>
         {text}
       </code>
       <button
@@ -102,14 +102,15 @@ export function Install() {
   const dialog = useRef<HTMLDialogElement>(null);
 
   const tabs = [
-    { id: "mac", label: "macOS", Logo: AppleLogo },
-    { id: "linux", label: "Linux", Logo: LinuxLogo },
+    { id: "mac", label: "macOS", Logo: AppleLogo, pitch: 0.3 },
+    { id: "windows", label: "Windows", Logo: WindowsLogo, pitch: 0.5 },
+    { id: "linux", label: "Linux", Logo: LinuxLogo, pitch: 0.7 },
   ] as const;
 
   return (
     <div className="mx-auto w-full max-w-[620px]">
       <div role="tablist" aria-label="Your computer" className="mx-auto mb-5 flex w-fit rounded-lg border border-line bg-panel p-1">
-        {tabs.map(({ id, label, Logo }) => (
+        {tabs.map(({ id, label, Logo, pitch }) => (
           <button
             key={id}
             type="button"
@@ -118,7 +119,7 @@ export function Install() {
             aria-selected={os === id}
             onClick={() => {
               setPicked(id);
-              tick(id === "mac" ? 0.3 : 0.7);
+              tick(pitch);
             }}
             className={`flex h-8 items-center gap-2 rounded-md px-3.5 text-[13px] font-medium transition-colors ${os === id ? "bg-white/10 text-fg" : "text-muted hover:text-fg"}`}
           >
@@ -128,7 +129,7 @@ export function Install() {
         ))}
       </div>
 
-      {os === "mac" ? (
+      {os === "mac" && (
         <>
           <a
             href={DMG}
@@ -147,7 +148,36 @@ export function Install() {
           <p className="mb-2 mt-8 text-[13px] text-muted">Or install it from Terminal</p>
           <Command text={INSTALL} os="mac" place="hero" quiet />
         </>
-      ) : (
+      )}
+
+      {os === "windows" && (
+        <>
+          <a
+            href={SETUP_EXE}
+            data-tick
+            onClick={() => {
+              whoosh();
+              track("download_exe", { place: "hero" });
+            }}
+            className="mx-auto flex h-12 w-fit items-center gap-2.5 rounded-xl bg-fg px-6 text-base font-semibold text-bg transition-opacity hover:opacity-90"
+          >
+            <WindowsLogo className="size-4" />
+            Download for Windows
+          </a>
+          <p className="mx-auto mt-3 max-w-[460px] text-balance text-[13px] text-muted">
+            For 64-bit Windows 10 and 11, x64 and Arm. If SmartScreen stops it, click More info, then Run anyway.
+          </p>
+          <p className="mb-2 mt-8 text-[13px] text-muted">Or install it from PowerShell</p>
+          <Command text={WINDOWS_INSTALL} os="windows" place="hero" quiet />
+          <p className="mt-3 text-[13px] text-muted">
+            Run it again to update. Or get the portable zip for{" "}
+            <a href={WINDOWS_ZIPS.x64} className="text-fg underline underline-offset-2">x64</a> or{" "}
+            <a href={WINDOWS_ZIPS.arm} className="text-fg underline underline-offset-2">Arm</a>.
+          </p>
+        </>
+      )}
+
+      {os === "linux" && (
         <>
           <Command text={INSTALL} os="linux" place="hero" />
           <p className="mt-4 text-[13px] text-muted">
