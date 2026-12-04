@@ -24,6 +24,10 @@
 	<string>https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>c225cf1dqG/y+pQ4uX3wf1R0OacfUrCVCYULgP2N+6w=</string>
+	<!-- Login items use SMAppService, added in macOS 13. bundle.sh compiles for
+	     this version, and Sparkle doesn't offer updates to older systems. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
