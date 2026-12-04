@@ -1,0 +1,277 @@
+# Builds every release file at once on its own runner, then publishes the
+# GitHub release that installed copies update from.
+# To release: bump the version in Cargo.toml and merge it into main. A push to
+# main whose version has no tag yet publishes it; every other push to main
+# builds everything without publishing, which checks the build and keeps the
+# caches warm so the next release starts from compiled dependencies.
+# Rerun a failed release with "Run workflow" on main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "launch-video/**", "assets/readme/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Compiled into every binary: usage analytics and feedback.
+  POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/main ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Publishing $tag"
+          fi
+
+  # Apple silicon and Intel build side by side, and lipo joins them later.
+  mac:
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: |
+          export MACOSX_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)"
+          cargo build --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/beautifuldisk
+
+  # The oldest Ubuntu runner, so the binary needs only an older glibc and
+  # runs on more distributions.
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ./bundle-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/release/beautiful-disk-linux-x86_64.tar.gz
+
+  # Each on its own processor, the same runners the Windows tests use.
+  windows:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+          - arch: aarch64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      # The exe sits at the root of the zip, where the updater looks for it.
+      - run: Compress-Archive -Path target/release/beautifuldisk.exe -DestinationPath beautiful-disk-windows-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: beautiful-disk-windows-${{ matrix.arch }}.zip
+
+  # Beautiful-Disk-Setup.exe, from the exes in both zips. Inno Setup comes
+  # with GitHub's Windows runners.
+  windows-installer:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-*
+          path: dist
+      - run: |
+          foreach ($arch in 'x86_64', 'aarch64') {
+            Expand-Archive dist/windows-$arch/beautiful-disk-windows-$arch.zip dist/$arch
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /DVersion=$version installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Beautiful-Disk-Setup.exe
+
+  # The setup as people run it, on both processors: installing, installing
+  # over a running copy, and uninstalling.
+  windows-installer-test:
+    needs: windows-installer
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            machine: 0x8664
+          - runner: windows-11-arm
+            machine: 0xAA64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+      - run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Beautiful Disk"
+          $exe = "$dir\beautifuldisk.exe"
+          $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Beautiful Disk.lnk'
+          function Install {
+            $setup = Start-Process -Wait -PassThru .\Beautiful-Disk-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log'
+            if ($setup.ExitCode) { Get-Content setup.log; throw "Setup exited with $($setup.ExitCode)." }
+            if (-not (Test-Path $exe)) { throw "No $exe" }
+            if (-not (Test-Path $lnk)) { throw "No $lnk" }
+          }
+
+          Install
+          # The exe for this processor, read from its PE header.
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 4)
+          if ($machine -ne ${{ matrix.machine }}) { throw ('Installed the exe for machine 0x{0:X}.' -f $machine) }
+
+          Start-Process $exe
+          Start-Sleep -Seconds 15
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running.' }
+          Install
+          Start-Process $exe
+          Start-Sleep -Seconds 10
+          if (-not (Get-Process beautifuldisk -ErrorAction SilentlyContinue)) { throw 'Beautiful Disk is not running after the update.' }
+
+          Start-Process -Wait "$dir\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # The uninstaller finishes from a copy of itself in the temp folder.
+          foreach ($i in 1..30) { if (-not (Test-Path $exe)) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw "Uninstalling left $exe" }
+          if (Test-Path $lnk) { throw "Uninstalling left $lnk" }
+          if (Get-Process beautifuldisk -ErrorAction SilentlyContinue) { throw 'Uninstalling left Beautiful Disk running.' }
+
+  # Runs on every push too, so the DMG, signing and checks are tried before
+  # they matter. Only the last step depends on publishing.
+  release:
+    needs: [check, mac, linux, windows, windows-installer-test]
+    runs-on: macos-15
+    permissions:
+      contents: write
+    env:
+      PUBLISH: ${{ needs.check.outputs.publish }}
+      TAG: ${{ needs.check.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Put the Mac binaries where bundle.sh looks
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            mkdir -p target/$target/release
+            mv dist/mac-$target/beautifuldisk target/$target/release/
+            chmod +x target/$target/release/beautifuldisk
+          done
+
+      # The same certificate signs every release: macOS ties Full Disk Access
+      # to it, so a different one makes every update ask for access again.
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ]; then
+            [ "$PUBLISH" = true ] && { echo "MACOS_CERTIFICATE is not set." >&2; exit 1; }
+            echo "No signing certificate: the app gets a throwaway signature."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -p codesigning "$keychain" | grep -q '"Beautiful Disk Signing"'
+
+      - run: ./bundle.sh --dmg --prebuilt
+
+      # The key is compiled in, so each binary must contain it.
+      - name: Check every binary has the PostHog key
+        run: |
+          [ -n "$POSTHOG_API_KEY" ] || { echo "POSTHOG_API_KEY is not set." >&2; exit 1; }
+          check() { grep -qF "$POSTHOG_API_KEY" "$1" || { echo "$2 was built without POSTHOG_API_KEY." >&2; exit 1; }; }
+          bin="$RUNNER_TEMP/bin"
+          for arch in arm64 x86_64; do
+            lipo "target/release/Beautiful Disk.app/Contents/MacOS/beautifuldisk" -thin $arch -output "$bin"
+            check "$bin" "The Mac app ($arch)"
+          done
+          tar xzf dist/linux/beautiful-disk-linux-x86_64.tar.gz -O beautifuldisk > "$bin"
+          check "$bin" Linux
+          for zip in dist/windows-*/*.zip; do
+            unzip -p "$zip" beautifuldisk.exe > "$bin"
+            check "$bin" "$zip"
+          done
+
+      # Sparkle finds updates in appcast.xml, signed with the private key that
+      # matches SUPublicEDKey in Info.plist.
+      - name: Make the update feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            [ "$PUBLISH" = true ] && { echo "SPARKLE_PRIVATE_KEY is not set." >&2; exit 1; }
+            echo "No Sparkle key: skipping the update feed."
+            exit 0
+          fi
+          mkdir -p dist/feed
+          cp "target/release/Beautiful Disk.dmg" dist/feed/Beautiful-Disk.dmg
+          echo "$SPARKLE_PRIVATE_KEY" | target/release/sparkle-*/bin/generate_appcast --ed-key-file - \
+            --download-url-prefix "https://github.com/${{ github.repository }}/releases/download/$TAG/" dist/feed
+
+      # The DMG and feed, to try before they are published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/feed
+          if-no-files-found: ignore
+
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        run: |
+          # The README links the launch video from the latest release.
+          gh release download --pattern beautiful-disk-launch.mp4 --dir dist || true
+          gh release create "$TAG" dist/feed/Beautiful-Disk.dmg dist/feed/appcast.xml \
+            dist/linux/*.tar.gz dist/windows-*/*.zip dist/windows-installer/Beautiful-Disk-Setup.exe $(ls dist/beautiful-disk-launch.mp4 2>/dev/null) \
+            --target "$GITHUB_SHA" --title "Beautiful Disk ${TAG#v}" --generate-notes

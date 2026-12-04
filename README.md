@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://www.beautifuldisk.com">Website</a> ·
   <a href="https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg">Download for Mac</a> ·
-  <a href="https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip">Download for Windows</a> ·
+  <a href="https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk-Setup.exe">Download for Windows</a> ·
   <a href="#install">Install on Linux</a> ·
   <a href="https://github.com/vkpdeveloper/beautifuldisk/releases">Releases</a>
 </p>
@@ -60,7 +60,7 @@ Works on Macs with Apple silicon or Intel (macOS 13 or later), x86_64 Linux and 
 
 - **macOS:** installs `Beautiful Disk.app` in `/Applications`. You can also download [`Beautiful-Disk.dmg`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk.dmg) and drag the app to Applications. The app is not notarized yet, so a copy from the DMG is stopped the first time: go to System Settings, Privacy & Security, and click Open Anyway. The Terminal command skips this.
 - **Linux:** installs to `~/.local/bin` with an app menu entry. Needs X11 or Wayland and Vulkan drivers.
-- **Windows:** installs to `%LOCALAPPDATA%\Programs\Beautiful Disk` with a Start menu entry, for your user only. The `curl` command above also works from Git Bash. You can also download [`beautiful-disk-windows-x86_64.zip`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip) (or the `aarch64` zip for Windows on Arm), unzip it and run `beautifuldisk.exe`. The app is not signed yet, so SmartScreen may stop a downloaded copy the first time: click More info, then Run anyway. The PowerShell command skips this. Removing apps is not available on Windows yet.
+- **Windows:** installs to `%LOCALAPPDATA%\Programs\Beautiful Disk` with a Start menu entry, for your user only. The `curl` command above also works from Git Bash. Or download [`Beautiful-Disk-Setup.exe`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/Beautiful-Disk-Setup.exe), which installs to the same place, works on x64 and Arm, and adds Beautiful Disk to Settings, Apps for uninstalling. For a portable copy, unzip [`beautiful-disk-windows-x86_64.zip`](https://github.com/vkpdeveloper/beautifuldisk/releases/latest/download/beautiful-disk-windows-x86_64.zip) (or the `aarch64` zip for Windows on Arm) and run `beautifuldisk.exe`. The app is not signed yet, so SmartScreen may stop a downloaded setup or exe the first time: click More info, then Run anyway. The PowerShell command skips this. Removing apps is not available on Windows yet.
 
 ## FAQ
 

@@ -1,20 +1,27 @@
 #!/bin/sh
 # Builds "Beautiful Disk.app" so macOS (menu bar, Dock, app switcher) shows
 # the real name and icon instead of the binary's.
-#   --open  launch it
-#   --dmg   also build "Beautiful Disk.dmg" with the drag-to-install window
+#   --open      launch it
+#   --dmg       also build "Beautiful Disk.dmg" with the drag-to-install window
+#   --prebuilt  skip cargo and use the binaries already in
+#               target/<target>/release (the release workflow builds each
+#               one on its own runner, at the same time)
 set -e
 cd "$(dirname "$0")"
-# POSTHOG_API_KEY and POSTHOG_HOST, when exported, reach cargo and are
-# compiled in, turning on usage analytics and feedback. Without the key the app sends nothing.
-[ -n "$POSTHOG_API_KEY" ] || echo "POSTHOG_API_KEY is not set: building without analytics or feedback." >&2
+has() { case " $args " in *" $1 "*) return 0 ;; esac; return 1; }
+args="$*"
 # One universal binary for Apple silicon and Intel Macs, so a single DMG and
 # appcast serve both. Built for the oldest macOS that Info.plist allows.
 # Needs both targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-export MACOSX_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)"
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --target $target
-done
+if ! has --prebuilt; then
+    # POSTHOG_API_KEY and POSTHOG_HOST, when exported, reach cargo and are
+    # compiled in, turning on usage analytics and feedback. Without the key the app sends nothing.
+    [ -n "$POSTHOG_API_KEY" ] || echo "POSTHOG_API_KEY is not set: building without analytics or feedback." >&2
+    export MACOSX_DEPLOYMENT_TARGET="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Info.plist)"
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo build --release --target $target
+    done
+fi
 out=target/release
 app="$out/Beautiful Disk.app"
 rm -rf "$app"
@@ -65,7 +72,7 @@ codesign --force --deep --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 echo "$app"
 
-if [ "$1" = "--dmg" ]; then
+if has --dmg; then
     name="Beautiful Disk"
     dmg="$out/$name.dmg"
     rw="$out/$name-rw.dmg"
@@ -110,6 +117,6 @@ EOF
     echo "$dmg"
 fi
 
-if [ "$1" = "--open" ]; then
+if has --open; then
     open "$app"
 fi

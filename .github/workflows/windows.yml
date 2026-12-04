@@ -19,9 +19,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       ZIP: beautiful-disk-windows-${{ matrix.arch }}.zip
-      # Manual runs build the release zips, with analytics compiled in.
-      # Builds from pull requests send nothing.
-      POSTHOG_API_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.POSTHOG_API_KEY || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -37,7 +34,8 @@ jobs:
 
       # Before the tests, so a zip to try comes out even when a test fails.
       - run: cargo build --release
-      # The exe sits at the root of the zip, where the updater looks for it.
+      # A zip to try in a virtual machine. It sends nothing: the release
+      # workflow builds the published zips, with analytics compiled in.
       - run: Compress-Archive -Path target/release/beautifuldisk.exe -DestinationPath $env:ZIP
       - uses: actions/upload-artifact@v4
         with:
