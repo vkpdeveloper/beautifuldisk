@@ -17,6 +17,9 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
+      # Manual runs build the release zips, with analytics compiled in.
+      # Builds from pull requests send nothing.
+      POSTHOG_API_KEY: ${{ github.event_name == 'workflow_dispatch' && secrets.POSTHOG_API_KEY || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
